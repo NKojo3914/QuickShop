@@ -20,6 +20,7 @@ if (process.env.DATABASE_URL) {
   const reviewsRouter = (await import("./reviews")).default;
   const analyticsRouter = (await import("./analytics")).default;
   const promoCodesRouter = (await import("./promoCodes")).default;
+  const marketplaceRouter = (await import("./marketplace")).default;
 
   router.use(authRouter);
   router.use(storesRouter);
@@ -31,6 +32,7 @@ if (process.env.DATABASE_URL) {
   router.use(reviewsRouter);
   router.use(analyticsRouter);
   router.use(promoCodesRouter);
+  router.use(marketplaceRouter);
 }
 
 export default router;

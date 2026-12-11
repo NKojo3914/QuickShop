@@ -9,6 +9,7 @@ import {
 } from "@workspace/api-zod";
 import { ObjectStorageService, ObjectNotFoundError } from "../lib/objectStorage";
 import { ObjectPermission } from "../lib/objectAcl";
+import { isR2Configured, createR2UploadUrl } from "../lib/r2Storage";
 
 const router: IRouter = Router();
 const objectStorageService = new ObjectStorageService();
@@ -56,16 +57,23 @@ router.post("/storage/uploads/request-url", async (req: Request, res: Response) 
     let uploadURL: string | null = null;
     let objectPath: string | null = null;
 
-    // Prefer Replit Object Storage when configured.
-    try {
-      uploadURL = await objectStorageService.getObjectEntityUploadURL();
-      objectPath = objectStorageService.normalizeObjectEntityPath(uploadURL);
-    } catch {
-      // Local fallback (useful for running on a laptop).
-      const objectId = crypto.randomUUID();
-      await ensureLocalUploadsDir();
-      uploadURL = getLocalUploadUrl(req, objectId);
-      objectPath = getLocalObjectPath(objectId);
+    // Prefer Cloudflare R2 when configured (production).
+    if (isR2Configured()) {
+      const r2 = await createR2UploadUrl(contentType ?? "application/octet-stream");
+      uploadURL = r2.uploadURL;
+      objectPath = r2.objectPath;
+    } else {
+      // Then try Replit Object Storage.
+      try {
+        uploadURL = await objectStorageService.getObjectEntityUploadURL();
+        objectPath = objectStorageService.normalizeObjectEntityPath(uploadURL);
+      } catch {
+        // Local fallback (useful for running on a laptop).
+        const objectId = crypto.randomUUID();
+        await ensureLocalUploadsDir();
+        uploadURL = getLocalUploadUrl(req, objectId);
+        objectPath = getLocalObjectPath(objectId);
+      }
     }
 
     res.json(

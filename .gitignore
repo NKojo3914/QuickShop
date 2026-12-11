@@ -59,3 +59,8 @@ git/
 .env
 .env.*
 !.env.example
+
+# Local database dumps (may contain real data)
+local-db-dump.sql
+*.dump
+

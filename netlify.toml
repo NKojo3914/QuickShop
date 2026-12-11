@@ -1,0 +1,21 @@
+[build]
+  command = "corepack enable && pnpm install --frozen-lockfile && pnpm --filter @workspace/shop run build"
+  publish = "artifacts/shop/dist/public"
+
+[build.environment]
+  NODE_VERSION = "20"
+  PNPM_VERSION = "9"
+  BASE_PATH = "/"
+  PORT = "8888"
+  NPM_FLAGS = "--version"
+
+[[redirects]]
+  from = "/api/*"
+  to = "https://REPLACE_WITH_RENDER_API_URL/api/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

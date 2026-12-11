@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useLocation, Link } from "wouter";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -10,11 +10,13 @@ import {
   Store,
   Package,
   Check,
+  TrendingUp,
 } from "lucide-react";
 import { useCreateStore } from "@workspace/api-client-react";
 import { useQuery } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/use-auth";
+import { cn } from "@/lib/utils";
 
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -64,6 +66,18 @@ type ProductResult = {
   currency: string;
 };
 
+type MarketplaceProduct = {
+  id: number;
+  name: string;
+  price: string;
+  imageUrl: string | null;
+  inStock: boolean;
+  category: string | null;
+  storeName: string;
+  storeSlug: string;
+  currency: string;
+};
+
 export default function Home() {
   const [, setLocation] = useLocation();
   const { toast } = useToast();
@@ -72,6 +86,7 @@ export default function Home() {
 
   const [searchInput, setSearchInput] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
+  const [activeCategory, setActiveCategory] = useState<string | null>(null);
 
   const { data: myStore } = useQuery({
     queryKey: ["my-store"],
@@ -90,17 +105,19 @@ export default function Home() {
     }
   }, [myStore]);
 
-  // Default: list recent stores. On search: use unified search endpoint.
-  const { data: recentStores, isLoading: recentLoading } = useQuery({
-    queryKey: ["stores-recent"],
+  // Marketplace product discovery (default view)
+  const { data: marketplaceProducts, isLoading: marketplaceLoading } = useQuery({
+    queryKey: ["marketplace-products"],
     queryFn: async () => {
-      const res = await fetch("/api/stores?limit=12");
-      if (!res.ok) throw new Error("Failed to fetch stores");
-      return res.json() as Promise<StoreResult[]>;
+      const res = await fetch("/api/marketplace/products?limit=48");
+      if (!res.ok) throw new Error("Failed to fetch products");
+      return res.json() as Promise<MarketplaceProduct[]>;
     },
     enabled: !searchQuery,
+    staleTime: 60_000,
   });
 
+  // Search results
   const { data: searchResults, isLoading: searchLoading } = useQuery({
     queryKey: ["search", searchQuery],
     queryFn: async () => {
@@ -111,7 +128,22 @@ export default function Home() {
     enabled: !!searchQuery,
   });
 
-  const isLoading = searchQuery ? searchLoading : recentLoading;
+  // Unique categories derived from marketplace products
+  const categories = useMemo(() => {
+    if (!marketplaceProducts) return [];
+    const cats = new Set<string>();
+    marketplaceProducts.forEach((p) => { if (p.category) cats.add(p.category); });
+    return Array.from(cats).sort();
+  }, [marketplaceProducts]);
+
+  // Client-side category filter
+  const filteredProducts = useMemo(() => {
+    if (!marketplaceProducts) return [];
+    if (!activeCategory) return marketplaceProducts;
+    return marketplaceProducts.filter((p) => p.category === activeCategory);
+  }, [marketplaceProducts, activeCategory]);
+
+  const isLoading = searchQuery ? searchLoading : marketplaceLoading;
 
   const PENDING_STORE_KEY = "qs_pending_store";
 
@@ -185,7 +217,7 @@ export default function Home() {
 
       <main className="flex-1">
 
-        {/* ── Section 1: Hero / Store Finder ── */}
+        {/* ── Hero ── */}
         <section className="relative overflow-hidden bg-card border-b">
           {/* subtle grid pattern */}
           <div
@@ -196,29 +228,28 @@ export default function Home() {
             }}
           />
 
-          <div className="container mx-auto px-4 max-w-6xl py-16 md:py-20 relative">
-            {/* Headline */}
-            <div className="text-center mb-10">
+          <div className="container mx-auto px-4 max-w-6xl py-14 md:py-18 relative">
+            <div className="text-center mb-8">
               <Badge variant="secondary" className="mb-5 rounded-full px-4 py-1 text-xs font-medium">
                 🇬🇭 Built for Ghanaian sellers
               </Badge>
               <h1 className="text-4xl sm:text-5xl md:text-6xl font-serif font-bold text-foreground leading-[1.1] mb-4">
-                Find a shop,{" "}
-                <span className="text-primary">or open your own.</span>
+                Shop local,{" "}
+                <span className="text-primary">buy direct.</span>
               </h1>
               <p className="text-lg md:text-xl text-muted-foreground max-w-lg mx-auto leading-relaxed">
-                Browse stores from Ghanaian sellers or set up yours in 60 seconds.
+                Discover products from Ghanaian sellers. Order via WhatsApp in seconds.
               </p>
             </div>
 
             {/* Search bar */}
-            <form onSubmit={handleSearch} className="flex gap-2 max-w-xl mx-auto mb-10">
+            <form onSubmit={handleSearch} className="flex gap-2 max-w-xl mx-auto">
               <div className="relative flex-1">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
                 <Input
                   value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
-                  placeholder="Search for a store or product..."
+                  placeholder="Search products or stores..."
                   className="pl-9 h-11 rounded-xl"
                 />
               </div>
@@ -226,38 +257,62 @@ export default function Home() {
                 Search
               </Button>
             </form>
+          </div>
+        </section>
 
-            {/* Results */}
+        {/* ── Product discovery / search results ── */}
+        <section className="py-10 md:py-12 border-b">
+          <div className="container mx-auto px-4 max-w-6xl">
+
             {isLoading ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {Array.from({ length: 6 }).map((_, i) => (
-                  <div key={i} className="bg-card border rounded-2xl p-5 animate-pulse">
-                    <div className="flex items-center gap-3 mb-3">
-                      <div className="w-10 h-10 rounded-xl bg-muted shrink-0" />
-                      <div className="flex-1 space-y-2">
-                        <div className="h-4 bg-muted rounded w-3/4" />
+              /* Loading skeleton */
+              <>
+                <div className="flex gap-2 mb-6 overflow-hidden">
+                  {Array.from({ length: 5 }).map((_, i) => (
+                    <div key={i} className="h-8 w-20 rounded-full bg-muted animate-pulse shrink-0" />
+                  ))}
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+                  {Array.from({ length: 8 }).map((_, i) => (
+                    <div key={i} className="bg-card border rounded-2xl overflow-hidden animate-pulse">
+                      <div className="aspect-square bg-muted" />
+                      <div className="p-3 space-y-2">
+                        <div className="h-3.5 bg-muted rounded w-3/4" />
                         <div className="h-3 bg-muted rounded w-1/3" />
+                        <div className="h-3 bg-muted rounded w-1/2" />
                       </div>
                     </div>
-                    <div className="h-3 bg-muted rounded w-full mb-2" />
-                    <div className="h-3 bg-muted rounded w-2/3 mb-4" />
-                    <div className="h-8 bg-muted rounded-xl w-full" />
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              </>
             ) : searchQuery ? (
               /* ── Search results ── */
               <div className="space-y-8">
+                <div className="flex items-center justify-between">
+                  <p className="text-sm text-muted-foreground">
+                    Results for <span className="font-semibold text-foreground">"{searchQuery}"</span>
+                  </p>
+                  <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => { setSearchQuery(""); setSearchInput(""); }}>
+                    Clear
+                  </Button>
+                </div>
+
                 {/* Store results */}
                 {(searchResults?.stores.length ?? 0) > 0 && (
                   <div>
-                    <p className="text-sm font-semibold text-muted-foreground uppercase tracking-wide mb-4">Stores</p>
+                    <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-3 flex items-center gap-1.5">
+                      <Store className="w-3.5 h-3.5" /> Stores
+                    </p>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                       {searchResults!.stores.map(store => (
                         <div key={store.slug} className="bg-card border rounded-2xl p-5 flex flex-col gap-3 hover:shadow-md transition-shadow">
                           <div className="flex items-center gap-3">
                             <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center shrink-0 overflow-hidden">
-                              {store.logoUrl ? <img src={`/api/storage${store.logoUrl}`} alt={store.name} className="w-full h-full object-cover" /> : <ShoppingBag className="w-5 h-5 text-primary" />}
+                              {store.logoUrl ? (
+                                <img src={`/api/storage${store.logoUrl}`} alt={store.name} className="w-full h-full object-cover" />
+                              ) : (
+                                <ShoppingBag className="w-5 h-5 text-primary" />
+                              )}
                             </div>
                             <div className="min-w-0">
                               <h3 className="font-bold text-foreground truncate">{store.name}</h3>
@@ -266,7 +321,9 @@ export default function Home() {
                           </div>
                           {store.description && <p className="text-sm text-muted-foreground line-clamp-2">{store.description}</p>}
                           <Link href={`/store/${store.slug}`}>
-                            <Button variant="outline" size="sm" className="w-full rounded-xl">Visit Store <ArrowRight className="w-3.5 h-3.5 ml-2" /></Button>
+                            <Button variant="outline" size="sm" className="w-full rounded-xl">
+                              Visit Store <ArrowRight className="w-3.5 h-3.5 ml-2" />
+                            </Button>
                           </Link>
                         </div>
                       ))}
@@ -277,26 +334,32 @@ export default function Home() {
                 {/* Product results */}
                 {(searchResults?.products.length ?? 0) > 0 && (
                   <div>
-                    <p className="text-sm font-semibold text-muted-foreground uppercase tracking-wide mb-4">Products</p>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-3 flex items-center gap-1.5">
+                      <Package className="w-3.5 h-3.5" /> Products
+                    </p>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
                       {searchResults!.products.map(product => (
                         <Link key={product.id} href={`/store/${product.storeSlug}`}>
-                          <div className="bg-card border rounded-2xl overflow-hidden hover:shadow-md transition-shadow cursor-pointer">
-                            {product.imageUrl ? (
-                              <div className="aspect-video w-full bg-muted overflow-hidden">
-                                <img src={`/api/storage${product.imageUrl}`} alt={product.name} className="w-full h-full object-cover" />
-                              </div>
-                            ) : (
-                              <div className="aspect-video w-full bg-muted flex items-center justify-center">
-                                <Package className="w-8 h-8 text-muted-foreground/30" />
-                              </div>
-                            )}
-                            <div className="p-4">
-                              <div className="flex justify-between items-start gap-2 mb-1">
-                                <h3 className="font-bold text-foreground text-sm truncate">{product.name}</h3>
-                                <span className="text-primary font-bold text-sm shrink-0">{product.currency} {product.price}</span>
-                              </div>
-                              <p className="text-xs text-muted-foreground">from <span className="font-medium text-foreground">{product.storeName}</span></p>
+                          <div className="group bg-card border rounded-2xl overflow-hidden hover:shadow-md transition-all cursor-pointer">
+                            <div className="aspect-square w-full bg-muted overflow-hidden">
+                              {product.imageUrl ? (
+                                <img
+                                  src={`/api/storage${product.imageUrl}`}
+                                  alt={product.name}
+                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                />
+                              ) : (
+                                <div className="w-full h-full flex items-center justify-center">
+                                  <Package className="w-10 h-10 text-muted-foreground/20" />
+                                </div>
+                              )}
+                            </div>
+                            <div className="p-3">
+                              <h3 className="font-semibold text-sm text-foreground truncate leading-snug">{product.name}</h3>
+                              <p className="text-primary font-bold text-sm mt-0.5">{product.currency} {product.price}</p>
+                              <p className="text-xs text-muted-foreground mt-1 truncate">
+                                from <span className="font-medium text-foreground">{product.storeName}</span>
+                              </p>
                             </div>
                           </div>
                         </Link>
@@ -311,39 +374,114 @@ export default function Home() {
                     <Search className="w-10 h-10 opacity-30" />
                     <p className="font-medium">No results for "{searchQuery}"</p>
                     <p className="text-sm">Try a different search term.</p>
-                    <Button variant="outline" size="sm" className="mt-1 rounded-xl" onClick={() => { setSearchQuery(""); setSearchInput(""); }}>Clear search</Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="mt-1 rounded-xl"
+                      onClick={() => { setSearchQuery(""); setSearchInput(""); }}
+                    >
+                      Back to browsing
+                    </Button>
                   </div>
                 )}
               </div>
             ) : (
-              /* ── Default: recent stores ── */
+              /* ── Default: product discovery marketplace ── */
               <>
-                <p className="text-sm font-medium text-muted-foreground mb-5">Recently added stores</p>
-                {recentStores && recentStores.length > 0 ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {recentStores.map(store => (
-                      <div key={store.slug} className="bg-card border rounded-2xl p-5 flex flex-col gap-3 hover:shadow-md transition-shadow">
-                        <div className="flex items-center gap-3">
-                          <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center shrink-0 overflow-hidden">
-                            {store.logoUrl ? <img src={`/api/storage${store.logoUrl}`} alt={store.name} className="w-full h-full object-cover" /> : <ShoppingBag className="w-5 h-5 text-primary" />}
+                {/* Header row */}
+                <div className="flex items-center justify-between mb-5">
+                  <div className="flex items-center gap-2">
+                    <TrendingUp className="w-4 h-4 text-primary" />
+                    <span className="font-semibold text-foreground">Latest products</span>
+                    {filteredProducts.length > 0 && (
+                      <span className="text-xs text-muted-foreground">({filteredProducts.length})</span>
+                    )}
+                  </div>
+                  <Button variant="ghost" size="sm" className="text-xs text-muted-foreground h-8" asChild>
+                    <a href="#create">Open your shop →</a>
+                  </Button>
+                </div>
+
+                {/* Category tabs */}
+                {categories.length > 0 && (
+                  <div className="flex gap-2 overflow-x-auto pb-2 mb-6 [scrollbar-width:none] [-webkit-overflow-scrolling:touch]">
+                    <button
+                      onClick={() => setActiveCategory(null)}
+                      className={cn(
+                        "shrink-0 px-4 py-1.5 rounded-full text-sm font-medium transition-colors whitespace-nowrap",
+                        !activeCategory
+                          ? "bg-primary text-primary-foreground"
+                          : "bg-muted text-muted-foreground hover:bg-muted/70"
+                      )}
+                    >
+                      All
+                    </button>
+                    {categories.map((cat) => (
+                      <button
+                        key={cat}
+                        onClick={() => setActiveCategory(cat)}
+                        className={cn(
+                          "shrink-0 px-4 py-1.5 rounded-full text-sm font-medium transition-colors whitespace-nowrap",
+                          activeCategory === cat
+                            ? "bg-primary text-primary-foreground"
+                            : "bg-muted text-muted-foreground hover:bg-muted/70"
+                        )}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {/* Product grid */}
+                {filteredProducts.length > 0 ? (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+                    {filteredProducts.map((product) => (
+                      <Link key={product.id} href={`/store/${product.storeSlug}`}>
+                        <div className="group bg-card border rounded-2xl overflow-hidden hover:shadow-md transition-all duration-200 cursor-pointer">
+                          <div className="aspect-square w-full bg-muted overflow-hidden">
+                            {product.imageUrl ? (
+                              <img
+                                src={`/api/storage${product.imageUrl}`}
+                                alt={product.name}
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center">
+                                <Package className="w-10 h-10 text-muted-foreground/20" />
+                              </div>
+                            )}
                           </div>
-                          <div className="min-w-0">
-                            <h3 className="font-bold text-foreground truncate">{store.name}</h3>
-                            <p className="text-xs text-muted-foreground">{store.productCount} product{store.productCount !== 1 ? "s" : ""}</p>
+                          <div className="p-3">
+                            <h3 className="font-semibold text-sm text-foreground truncate leading-snug">
+                              {product.name}
+                            </h3>
+                            <p className="text-primary font-bold text-sm mt-0.5">
+                              {product.currency} {product.price}
+                            </p>
+                            <p className="text-xs text-muted-foreground mt-1 truncate">
+                              from{" "}
+                              <span className="font-medium text-foreground/80">
+                                {product.storeName}
+                              </span>
+                            </p>
                           </div>
                         </div>
-                        {store.description && <p className="text-sm text-muted-foreground line-clamp-2">{store.description}</p>}
-                        <Link href={`/store/${store.slug}`}>
-                          <Button variant="outline" size="sm" className="w-full rounded-xl">Visit Store <ArrowRight className="w-3.5 h-3.5 ml-2" /></Button>
-                        </Link>
-                      </div>
+                      </Link>
                     ))}
                   </div>
                 ) : (
-                  <div className="text-center py-16 text-muted-foreground flex flex-col items-center gap-3">
-                    <Package className="w-10 h-10 opacity-30" />
-                    <p className="font-medium">No stores yet</p>
-                    <p className="text-sm">Be the first to open your shop!</p>
+                  <div className="text-center py-20 text-muted-foreground flex flex-col items-center gap-3">
+                    <div className="w-16 h-16 rounded-2xl bg-muted flex items-center justify-center mb-1">
+                      <Package className="w-8 h-8 opacity-30" />
+                    </div>
+                    <p className="font-medium text-foreground">No products yet</p>
+                    <p className="text-sm max-w-xs">
+                      QuickShop is just getting started. Be the first seller to add products!
+                    </p>
+                    <Button size="sm" className="mt-2 rounded-full px-6" asChild>
+                      <a href="#create">Open Your Shop <ArrowRight className="ml-2 w-3.5 h-3.5" /></a>
+                    </Button>
                   </div>
                 )}
               </>
@@ -351,7 +489,7 @@ export default function Home() {
           </div>
         </section>
 
-        {/* ── Section 2: Seller CTA ── */}
+        {/* ── Seller CTA ── */}
         <section className="py-16 md:py-20 bg-muted/40 border-b">
           <div className="container mx-auto px-4 max-w-3xl text-center">
             <Badge variant="secondary" className="mb-5 rounded-full px-4 py-1 text-xs">Free to start</Badge>
@@ -392,7 +530,7 @@ export default function Home() {
           </div>
         </section>
 
-        {/* ── Section 3: Create store form ── */}
+        {/* ── Create store form ── */}
         <section id="create" className="py-16 md:py-20 bg-background">
           <div className="container mx-auto px-4 max-w-5xl">
             <div className="flex flex-col lg:flex-row gap-8 lg:gap-16 items-start">
