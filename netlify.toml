@@ -1,5 +1,5 @@
 [build]
-  command = "corepack enable && pnpm install --frozen-lockfile && pnpm --filter @workspace/shop run build"
+  command = "pnpm install --frozen-lockfile && pnpm --filter @workspace/shop run build"
   publish = "artifacts/shop/dist/public"
 
 [build.environment]
