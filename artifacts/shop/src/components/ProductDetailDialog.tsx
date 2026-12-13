@@ -16,6 +16,7 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { resolveImageUrl } from "@/lib/utils";
 
 // Match the storefront's product type loosely so we don't need to import generated types here
 export interface DetailProduct {
@@ -162,7 +163,7 @@ export function ProductDetailDialog({
               {imageUrls.map((url, i) => (
                 <div key={url + i} className="w-full h-full shrink-0 overflow-hidden">
                   <img
-                    src={`/api/storage${url}`}
+                    src={resolveImageUrl(url)}
                     alt={`${product.name} — photo ${i + 1}`}
                     draggable={false}
                     className="w-full h-full object-cover select-none"

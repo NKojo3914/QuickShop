@@ -32,6 +32,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Separator } from "@/components/ui/separator";
+import { resolveImageUrl } from "@/lib/utils";
 
 const createStoreSchema = z.object({
   name: z.string().min(2, "Store name must be at least 2 characters").max(50, "Store name must be less than 50 characters"),
@@ -309,7 +310,7 @@ export default function Home() {
                           <div className="flex items-center gap-3">
                             <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center shrink-0 overflow-hidden">
                               {store.logoUrl ? (
-                                <img src={`/api/storage${store.logoUrl}`} alt={store.name} className="w-full h-full object-cover" />
+                                <img src={resolveImageUrl(store.logoUrl)} alt={store.name} className="w-full h-full object-cover" />
                               ) : (
                                 <ShoppingBag className="w-5 h-5 text-primary" />
                               )}
@@ -344,7 +345,7 @@ export default function Home() {
                             <div className="aspect-square w-full bg-muted overflow-hidden">
                               {product.imageUrl ? (
                                 <img
-                                  src={`/api/storage${product.imageUrl}`}
+                                  src={resolveImageUrl(product.imageUrl)}
                                   alt={product.name}
                                   className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                                 />
@@ -442,7 +443,7 @@ export default function Home() {
                           <div className="aspect-square w-full bg-muted overflow-hidden">
                             {product.imageUrl ? (
                               <img
-                                src={`/api/storage${product.imageUrl}`}
+                                src={resolveImageUrl(product.imageUrl)}
                                 alt={product.name}
                                 className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                               />

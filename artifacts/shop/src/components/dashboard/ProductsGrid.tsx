@@ -21,6 +21,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
+import { resolveImageUrl } from "@/lib/utils";
 
 interface StoreSummary {
   totalProducts: number;
@@ -79,7 +80,7 @@ export function ProductsGrid({
               {product.imageUrl ? (
                 <div className="aspect-square w-full bg-muted relative">
                   <img
-                    src={`/api/storage${product.imageUrl}`}
+                    src={resolveImageUrl(product.imageUrl)}
                     alt={product.name}
                     className="w-full h-full object-cover"
                   />

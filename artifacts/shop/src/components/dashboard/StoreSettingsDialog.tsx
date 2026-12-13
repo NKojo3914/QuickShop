@@ -20,6 +20,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { resolveImageUrl } from "@/lib/utils";
 
 interface StoreSettingsFormValues {
   name: string;
@@ -93,7 +94,7 @@ export function StoreSettingsDialog({
             onClick={() => logoInputRef.current?.click()}
           >
             {logoUrl ? (
-              <img src={`/api/storage${logoUrl}`} className="w-full h-full object-cover" alt="Logo" />
+              <img src={resolveImageUrl(logoUrl)} className="w-full h-full object-cover" alt="Logo" />
             ) : (
               <ShoppingBag className="w-8 h-8 text-muted-foreground/40" />
             )}

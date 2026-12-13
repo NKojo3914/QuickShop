@@ -27,6 +27,7 @@ import { Input } from "@/components/ui/input";
 import { useCart } from "@/hooks/use-cart";
 import { CartDrawer } from "@/components/CartDrawer";
 import { ProductDetailDialog, type DetailProduct } from "@/components/ProductDetailDialog";
+import { resolveImageUrl } from "@/lib/utils";
 
 // ── Card carousel ────────────────────────────────────────────────────────────
 
@@ -91,7 +92,7 @@ function ImageCarousel({ urls, alt, outOfStock }: { urls: string[]; alt: string;
         {urls.map((url, i) => (
           <div key={url + i} className="w-full h-full shrink-0 overflow-hidden">
             <img
-              src={`/api/storage${url}`}
+              src={resolveImageUrl(url)}
               alt={`${alt} — photo ${i + 1}`}
               draggable={false}
               loading={i === 0 ? "eager" : "lazy"}
@@ -338,7 +339,7 @@ export default function Storefront() {
         <div className="container mx-auto px-4 max-w-5xl text-center">
           <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-primary text-primary-foreground mb-6 shadow-md overflow-hidden">
             {store?.logoUrl ? (
-              <img src={`/api/storage${store.logoUrl}`} alt={store.name} className="w-full h-full object-cover" />
+              <img src={resolveImageUrl(store.logoUrl)} alt={store.name} className="w-full h-full object-cover" />
             ) : (
               <ShoppingBag className="w-8 h-8" />
             )}

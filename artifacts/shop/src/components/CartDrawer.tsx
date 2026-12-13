@@ -1,6 +1,7 @@
 import { ShoppingCart, Trash2, Plus, Minus, MessageCircle, Send, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CartItem } from "@/hooks/use-cart";
+import { resolveImageUrl } from "@/lib/utils";
 
 interface CartDrawerProps {
   open: boolean;
@@ -110,7 +111,7 @@ export function CartDrawer({
               <div key={`${item.id}:${item.variantLabel ?? ""}`} className="flex items-center gap-3 bg-muted/50 rounded-2xl p-3">
                 {item.imageUrl ? (
                   <img
-                    src={`/api/storage${item.imageUrl}`}
+                    src={resolveImageUrl(item.imageUrl)}
                     alt={item.name}
                     className="w-14 h-14 rounded-xl object-cover shrink-0"
                   />

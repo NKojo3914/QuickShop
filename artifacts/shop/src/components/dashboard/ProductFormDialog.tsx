@@ -23,6 +23,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
+import { resolveImageUrl } from "@/lib/utils";
 
 export interface VariantRow {
   label: string;
@@ -201,7 +202,7 @@ export function ProductFormDialog({
               <div className="flex flex-wrap gap-3">
                 {images.map((url, idx) => (
                   <div key={url + idx} className="relative w-24 h-24 rounded-2xl overflow-hidden border border-border group shrink-0">
-                    <img src={`/api/storage${url}`} alt={`Photo ${idx + 1}`} className="w-full h-full object-cover" />
+                    <img src={resolveImageUrl(url)} alt={`Photo ${idx + 1}`} className="w-full h-full object-cover" />
                     {idx === 0 && (
                       <span className="absolute bottom-0 left-0 right-0 bg-black/60 text-white text-[10px] font-medium text-center py-0.5">
                         Main
