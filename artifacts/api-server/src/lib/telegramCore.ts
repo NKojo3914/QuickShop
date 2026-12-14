@@ -21,6 +21,9 @@ export type TelegramLogger = {
 
 // ─── AI providers ────────────────────────────────────────────────────────────
 
+const GROQ_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-120b";
+const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-flash-latest";
+
 /**
  * Groq — primary AI provider.
  * OpenAI-compatible REST API, no extra package needed.
@@ -38,7 +41,7 @@ async function groqChat(messages: ChatMessage[]): Promise<string> {
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
-      model: "llama-3.3-70b-versatile",
+      model: GROQ_MODEL,
       messages,
       max_tokens: 1024,
       temperature: 0.7,
@@ -69,7 +72,7 @@ async function geminiChat(
   if (!key) throw new Error("GEMINI_API_KEY not set");
 
   const genAI = new GoogleGenerativeAI(key);
-  const model = genAI.getGenerativeModel({ model: "gemini-2.0-flash" });
+  const model = genAI.getGenerativeModel({ model: GEMINI_MODEL });
 
   const geminiHistory = history.map((m) => ({
     role: m.role === "assistant" ? ("model" as const) : ("user" as const),
@@ -137,7 +140,7 @@ async function callAIFollowUp(
     // Re-open Gemini chat with the extended history
     const key = process.env.GEMINI_API_KEY!;
     const genAI = new GoogleGenerativeAI(key);
-    const model = genAI.getGenerativeModel({ model: "gemini-2.0-flash" });
+    const model = genAI.getGenerativeModel({ model: GEMINI_MODEL });
     const geminiHistory = [
       ...history.map((m) => ({
         role: m.role === "assistant" ? ("model" as const) : ("user" as const),
