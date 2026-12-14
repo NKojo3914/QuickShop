@@ -92,6 +92,17 @@ router.post("/stores/:slug/telegram/setup", async (req, res): Promise<void> => {
     return;
   }
 
+  try {
+    const meRes = await fetch(`https://api.telegram.org/bot${store.telegramBotToken}/getMe`);
+    const me = (await meRes.json()) as { ok: boolean; result?: { username?: string } };
+    const realUsername = me.ok ? me.result?.username : undefined;
+    if (realUsername && realUsername !== store.telegramBotUsername) {
+      await db.update(storesTable).set({ telegramBotUsername: realUsername }).where(eq(storesTable.id, store.id));
+    }
+  } catch (err) {
+    req.log.warn({ err }, "Could not sync Telegram bot username via getMe");
+  }
+
   const baseUrlFromEnv = process.env.TELEGRAM_WEBHOOK_BASE_URL?.trim().replace(/\/+$/, "");
 
   // In polling mode (no public webhook URL configured), skip webhook registration.
