@@ -364,7 +364,8 @@ export default function Dashboard() {
       const res = await requestUploadUrlMutation.mutateAsync({
         data: { name: file.name, size: file.size, contentType: file.type },
       });
-      await fetch(res.uploadURL, { method: "PUT", headers: { "Content-Type": file.type }, body: file });
+      const put = await fetch(res.uploadURL, { method: "PUT", headers: { "Content-Type": file.type }, body: file });
+      if (!put.ok) throw new Error(`Upload failed: ${put.status}`);
       setLogoUrl(res.objectPath);
       toast({ title: "Logo uploaded" });
     } catch {
@@ -417,7 +418,8 @@ export default function Dashboard() {
       const res = await requestUploadUrlMutation.mutateAsync({
         data: { name: file.name, size: file.size, contentType: file.type }
       });
-      await fetch(res.uploadURL, { method: "PUT", headers: { "Content-Type": file.type }, body: file });
+      const put = await fetch(res.uploadURL, { method: "PUT", headers: { "Content-Type": file.type }, body: file });
+      if (!put.ok) throw new Error(`Upload failed: ${put.status}`);
       return res.objectPath;
     } catch {
       toast({ variant: "destructive", title: "Upload failed", description: "Could not upload image." });
