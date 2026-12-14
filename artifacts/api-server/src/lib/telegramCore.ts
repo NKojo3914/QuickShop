@@ -486,6 +486,8 @@ export async function processTelegramUpdate(
     }
   }
 
+  const reversedHistory = [...history].reverse();
+
   // ── Check if we're awaiting a promo code from a previous turn ───────────
   const awaitingPromoIdx = reversedHistory.findIndex(
     (m) => m.role === "assistant" && m.content.startsWith("ORDER_AWAITING_PROMO:")
@@ -594,7 +596,6 @@ export async function processTelegramUpdate(
   // IMPORTANT: only treat it as pending if the AWAITING_PHONE marker is the most recent
   // assistant message AND there are NO user messages after it in history.
   // This prevents stale markers from old sessions from being triggered by new messages.
-  const reversedHistory = [...history].reverse();
   const awaitingPhoneIdx = reversedHistory.findIndex(
     (m) => m.role === "assistant" && m.content.startsWith("ORDER_AWAITING_PHONE:")
   );
