@@ -10,9 +10,29 @@ import {
 import { ObjectStorageService, ObjectNotFoundError } from "../lib/objectStorage";
 import { ObjectPermission } from "../lib/objectAcl";
 import { isR2Configured, createR2UploadUrl } from "../lib/r2Storage";
+import { requireAuth } from "../middlewares/requireAuth";
 
 const router: IRouter = Router();
 const objectStorageService = new ObjectStorageService();
+
+// Only images may be uploaded, up to 10 MB.
+const ALLOWED_UPLOAD_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+
+// The local-filesystem fallback is for laptops only. In production (R2) it is
+// never registered, so its routes can't be used to touch the server's disk.
+const LOCAL_FALLBACK_ENABLED = process.env.NODE_ENV !== "production";
+
+// Local upload IDs are always server-generated UUIDs. Anything else (e.g.
+// "../../etc") is rejected before it reaches the filesystem.
+const UPLOAD_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function safeLocalUploadPath(id: string): string | null {
+  if (!UPLOAD_ID_RE.test(id)) return null;
+  const resolved = path.resolve(LOCAL_UPLOADS_DIR, id);
+  if (!resolved.startsWith(LOCAL_UPLOADS_DIR + path.sep)) return null;
+  return resolved;
+}
 
 const LOCAL_UPLOADS_DIR = path.resolve(
   import.meta.dirname,
@@ -44,24 +64,36 @@ function getLocalUploadUrl(req: Request, objectId: string): string {
  * The client sends JSON metadata (name, size, contentType) — NOT the file.
  * Then uploads the file directly to the returned presigned URL.
  */
-router.post("/storage/uploads/request-url", async (req: Request, res: Response) => {
+router.post("/storage/uploads/request-url", requireAuth, async (req: Request, res: Response) => {
   const parsed = RequestUploadUrlBody.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "Missing or invalid required fields" });
     return;
   }
 
+  const { name, size, contentType } = parsed.data;
+  if (!ALLOWED_UPLOAD_TYPES.has(contentType)) {
+    res.status(400).json({ error: "Only JPEG, PNG, WebP or GIF images can be uploaded" });
+    return;
+  }
+  if (!Number.isFinite(size) || size <= 0 || size > MAX_UPLOAD_BYTES) {
+    res.status(400).json({ error: "Images must be 10 MB or smaller" });
+    return;
+  }
+
   try {
-    const { name, size, contentType } = parsed.data;
 
     let uploadURL: string | null = null;
     let objectPath: string | null = null;
 
     // Prefer Cloudflare R2 when configured (production).
     if (isR2Configured()) {
-      const r2 = await createR2UploadUrl(contentType ?? "application/octet-stream");
+      const r2 = await createR2UploadUrl(contentType);
       uploadURL = r2.uploadURL;
       objectPath = r2.objectPath;
+    } else if (!LOCAL_FALLBACK_ENABLED) {
+      res.status(503).json({ error: "File storage is not configured" });
+      return;
     } else {
       // Then try Replit Object Storage.
       try {
@@ -95,21 +127,28 @@ router.post("/storage/uploads/request-url", async (req: Request, res: Response) 
  * Local upload fallback (non-Replit).
  * The client uploads raw bytes with a Content-Type header.
  */
-router.put("/storage/uploads/:id", async (req: Request, res: Response) => {
+if (LOCAL_FALLBACK_ENABLED) router.put("/storage/uploads/:id", async (req: Request, res: Response) => {
   try {
     const rawId = req.params.id;
     const id = Array.isArray(rawId) ? rawId[0] : rawId;
-    if (!id) {
-      res.status(400).json({ error: "Missing upload id" });
+    const filePath = id ? safeLocalUploadPath(id) : null;
+    if (!id || !filePath) {
+      res.status(400).json({ error: "Invalid upload id" });
       return;
     }
 
     await ensureLocalUploadsDir();
-    const filePath = path.join(LOCAL_UPLOADS_DIR, id);
 
     const chunks: Buffer[] = [];
+    let total = 0;
     for await (const chunk of req) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > MAX_UPLOAD_BYTES) {
+        res.status(413).json({ error: "Upload too large" });
+        return;
+      }
+      chunks.push(buf);
     }
     const buffer = Buffer.concat(chunks);
 
@@ -174,8 +213,13 @@ router.get("/storage/objects/*path", async (req: Request, res: Response) => {
 
     // Local fallback: /objects/uploads/<id>
     if (wildcardPath.startsWith("uploads/")) {
-      const id = wildcardPath.slice("uploads/".length);
-      const filePath = path.join(LOCAL_UPLOADS_DIR, id);
+      const filePath = LOCAL_FALLBACK_ENABLED
+        ? safeLocalUploadPath(wildcardPath.slice("uploads/".length))
+        : null;
+      if (!filePath) {
+        res.status(404).json({ error: "Object not found" });
+        return;
+      }
       try {
         const data = await fs.readFile(filePath);
         // Best-effort content type; the client supplies Content-Type on upload,

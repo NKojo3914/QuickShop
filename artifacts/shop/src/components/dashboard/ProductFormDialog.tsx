@@ -228,7 +228,7 @@ export function ProductFormDialog({
                   )}
                 </button>
               </div>
-              <input type="file" ref={fileInputRef} className="hidden" accept="image/*" multiple onChange={handleFileChange} />
+              <input type="file" ref={fileInputRef} className="hidden" accept="image/jpeg,image/png,image/webp,image/gif" multiple onChange={handleFileChange} />
             </div>
 
             {/* ── Name ──────────────────────────────────────────────────── */}

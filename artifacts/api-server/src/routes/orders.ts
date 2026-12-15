@@ -24,7 +24,7 @@ async function sendTelegramMessage(botToken: string, chatId: number | string, te
 
 const router: IRouter = Router();
 
-router.get("/stores/:storeId/orders", async (req, res): Promise<void> => {
+router.get("/stores/:storeId/orders", requireAuth, async (req, res): Promise<void> => {
   const raw = Array.isArray(req.params.storeId) ? req.params.storeId[0] : req.params.storeId;
   const storeId = parseInt(raw, 10);
 
@@ -38,6 +38,10 @@ router.get("/stores/:storeId/orders", async (req, res): Promise<void> => {
     res.status(404).json({ error: "Store not found" });
     return;
   }
+  if (store.sellerId !== res.locals.seller.sellerId) {
+    res.status(403).json({ error: "You do not own this store" });
+    return;
+  }
 
   const orders = await db
     .select()
@@ -45,7 +49,9 @@ router.get("/stores/:storeId/orders", async (req, res): Promise<void> => {
     .where(eq(ordersTable.storeId, storeId))
     .orderBy(ordersTable.createdAt);
 
-  res.json(orders.reverse());
+  // The delivery code is the buyer's proof of receipt and the review token is
+  // the buyer's review credential — neither is ever shown, even to the seller.
+  res.json(orders.reverse().map(({ deliveryCode: _code, reviewToken: _review, ...order }) => order));
 });
 
 router.patch("/orders/:id", requireAuth, async (req, res): Promise<void> => {

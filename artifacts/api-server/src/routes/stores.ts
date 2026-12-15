@@ -11,7 +11,7 @@ import {
   GetStoreSummaryParams,
   GetStoreSummaryResponse,
 } from "@workspace/api-zod";
-import { requireAuth } from "../middlewares/requireAuth";
+import { requireAuth, optionalSellerId } from "../middlewares/requireAuth";
 
 const router: IRouter = Router();
 
@@ -81,7 +81,15 @@ router.get("/stores/:slug", async (req, res): Promise<void> => {
     return;
   }
 
-  res.json(GetStoreBySlugResponse.parse(store));
+  // The bot token and the seller's Telegram chat id are secrets: only the
+  // store's owner may see them. Everyone else gets the public storefront fields.
+  const isOwner = store.sellerId !== null && optionalSellerId(req) === store.sellerId;
+  if (isOwner) {
+    res.json(GetStoreBySlugResponse.parse(store));
+    return;
+  }
+  const { telegramBotToken: _token, sellerTelegramChatId: _chat, ...publicStore } = store;
+  res.json(GetStoreBySlugResponse.parse(publicStore));
 });
 
 router.patch("/stores/:slug", requireAuth, async (req, res): Promise<void> => {

@@ -104,7 +104,7 @@ export function StoreSettingsDialog({
                 : <ImageIcon className="w-5 h-5 text-white" />}
             </div>
           </div>
-          <input ref={logoInputRef} type="file" accept="image/*" className="hidden" onChange={handleLogoUpload} />
+          <input ref={logoInputRef} type="file" accept="image/jpeg,image/png,image/webp,image/gif" className="hidden" onChange={handleLogoUpload} />
           <div>
             <p className="text-sm font-medium mb-0.5">Store Logo</p>
             <p className="text-xs text-muted-foreground">Click to upload. Shown on your public storefront.</p>
