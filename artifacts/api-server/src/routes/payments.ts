@@ -538,12 +538,26 @@ async function releaseFundsToVendor(
   const finalPayout = Math.round((vendorPayout - deductDebt) * 100) / 100;
 
   const transferRef = `qs-payout-${order.id}-${Date.now()}`;
-  const transfer = await initiateTransfer({
-    amount: finalPayout,
-    recipientCode: store.paystackRecipientCode,
-    reason: `QuickShop order QS-${String(order.id).padStart(4, "0")}${deductDebt > 0 ? ` (debt deducted: ${store.currency || "GHS"} ${deductDebt.toFixed(2)})` : ""}`,
-    reference: transferRef,
-  });
+  // If Paystack refuses the transfer (e.g. the platform account is still a
+  // "starter business" and can't pay third parties), the delivery is still
+  // verified — we complete the order and flag the payout for manual settlement
+  // instead of leaving the buyer's confirmed delivery stuck.
+  let transfer: { reference: string; status: string } | null = null;
+  let transferError: string | null = null;
+  try {
+    transfer = await initiateTransfer({
+      amount: finalPayout,
+      recipientCode: store.paystackRecipientCode,
+      reason: `QuickShop order QS-${String(order.id).padStart(4, "0")}${deductDebt > 0 ? ` (debt deducted: ${store.currency || "GHS"} ${deductDebt.toFixed(2)})` : ""}`,
+      reference: transferRef,
+    });
+  } catch (err) {
+    transferError = err instanceof Error ? err.message : String(err);
+    console.error(`Payout transfer failed for order ${order.id}; flagging for manual payout:`, transferError);
+  }
+  const payoutStatus = transfer
+    ? (transfer.status === "success" ? "success" : "pending")
+    : "manual";
 
   // Generate a one-time review token so we can ask the buyer for feedback
   // without forcing them to authenticate.
@@ -554,8 +568,8 @@ async function releaseFundsToVendor(
     releasedAt: now,
     receivedAt: order.receivedAt ?? now,
     deliveryCodeVerifiedAt: trigger === "delivery_code" ? now : order.deliveryCodeVerifiedAt,
-    payoutReference: transfer.reference,
-    payoutStatus: transfer.status === "success" ? "success" : "pending",
+    payoutReference: transfer?.reference ?? null,
+    payoutStatus,
     status: "completed",
     reviewToken,
   }).where(eq(ordersTable.id, order.id));
@@ -581,8 +595,16 @@ async function releaseFundsToVendor(
     );
   }
 
+  if (!transfer && store.sellerTelegramChatId && store.telegramBotToken) {
+    await sendTelegramMsg(store.telegramBotToken, store.sellerTelegramChatId,
+      `✅ Delivery confirmed for *${ref}*.\n\nYour payout of *${cur} ${finalPayout.toFixed(2)}* couldn't be sent automatically and will be settled manually by QuickShop.`,
+    );
+  }
+
   return {
     orderId: order.id,
+    payoutStatus,
+    payoutError: transferError,
     vendorPayout: finalPayout,
     debtDeducted: deductDebt,
     platformFee: order.platformFee,

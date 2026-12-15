@@ -300,13 +300,16 @@ export default function Dashboard() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code }),
       });
-      const data = await res.json() as { error?: string; payout?: number; currency?: string };
+      const data = await res.json() as { error?: string; vendorPayout?: number; currency?: string; payoutStatus?: string };
       if (!res.ok) throw new Error(data.error || "Failed to verify delivery code");
+      const amount = data.vendorPayout != null
+        ? `${data.currency || store?.currency || "GHS"} ${data.vendorPayout.toFixed(2)}`
+        : "Your payout";
       toast({
         title: "Delivery confirmed!",
-        description: data.payout
-          ? `${data.currency || store?.currency || "GHS"} ${data.payout} sent to your account.`
-          : "Funds released to seller.",
+        description: data.payoutStatus === "manual"
+          ? `${amount} couldn't be sent automatically — it will be paid out manually.`
+          : `${amount} is on its way to your account.`,
       });
       queryClient.invalidateQueries({ queryKey: getListOrdersQueryKey(store?.id || 0) });
     } catch (err) {

@@ -437,7 +437,11 @@ export function OrdersSidebar({
                             </span>
                           )}
                           <span className="text-[10px] font-mono text-muted-foreground">{orderRef(order.id)}</span>
-                          {order.releasedAt && (
+                          {order.releasedAt && order.payoutStatus === "manual" ? (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-full font-medium bg-amber-100 text-amber-700 dark:bg-amber-950/40 dark:text-amber-400 flex items-center gap-1">
+                              <Banknote className="w-2.5 h-2.5" /> Payout pending
+                            </span>
+                          ) : order.releasedAt && (
                             <span className="text-[10px] px-1.5 py-0.5 rounded-full font-medium bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400 flex items-center gap-1">
                               <Banknote className="w-2.5 h-2.5" /> Paid out
                             </span>
