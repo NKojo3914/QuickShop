@@ -3,6 +3,7 @@ import cors from "cors";
 import cookieParser from "cookie-parser";
 import pinoHttp from "pino-http";
 import path from "node:path";
+import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import router from "./routes";
 import { logger } from "./lib/logger";
@@ -48,14 +49,23 @@ app.use(express.urlencoded({ extended: true }));
 
 app.use("/api", router);
 
-// Serve the built frontend in production
+// Non-API pages in production. If the frontend was built alongside the API
+// (single-server deploys), serve it. Otherwise the frontend lives elsewhere
+// (Netlify), so send browsers there — e.g. Paystack's post-payment redirect to
+// /pay/callback, or review links, that were issued with the API's own URL.
 if (process.env.NODE_ENV === "production") {
   const frontendDist = path.resolve(__dirname, "../../shop/dist/public");
-  app.use(express.static(frontendDist));
-  // SPA fallback — all non-API routes serve index.html
-  app.get("/*splat", (_req, res) => {
-    res.sendFile(path.join(frontendDist, "index.html"));
-  });
+  const frontendOrigin = process.env.FRONTEND_ORIGIN?.trim().replace(/\/+$/, "");
+  if (fs.existsSync(path.join(frontendDist, "index.html"))) {
+    app.use(express.static(frontendDist));
+    app.get("/*splat", (_req, res) => {
+      res.sendFile(path.join(frontendDist, "index.html"));
+    });
+  } else if (frontendOrigin) {
+    app.get("/*splat", (req, res) => {
+      res.redirect(302, `${frontendOrigin}${req.originalUrl}`);
+    });
+  }
 }
 
 // JSON error handler — must be the LAST middleware. Without this, unhandled
