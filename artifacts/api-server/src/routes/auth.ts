@@ -5,8 +5,21 @@ import { db, sellersTable, storesTable } from "@workspace/db";
 import { RegisterBody, LoginBody } from "@workspace/api-zod";
 import { signToken } from "../lib/jwt";
 import { requireAuth } from "../middlewares/requireAuth";
+import { FailureLimiter, passwordProblem } from "../lib/rateLimit";
 
 const router: IRouter = Router();
+
+const FIFTEEN_MIN = 15 * 60 * 1000;
+// Failed logins per account (slug or email) and per client IP.
+const loginFailuresByAccount = new FailureLimiter(10, FIFTEEN_MIN);
+const loginFailuresByIp = new FailureLimiter(50, FIFTEEN_MIN);
+// Account creations per IP.
+const registrationsByIp = new FailureLimiter(10, 60 * 60 * 1000);
+
+const tooMany = (res: import("express").Response, seconds: number) => {
+  res.setHeader("Retry-After", String(seconds));
+  res.status(429).json({ error: `Too many attempts. Try again in ${Math.ceil(seconds / 60)} minute(s).` });
+};
 
 const COOKIE_OPTIONS = {
   httpOnly: true,
@@ -25,6 +38,16 @@ router.post("/auth/register", async (req, res): Promise<void> => {
 
   const { email, password } = parsed.data;
 
+  const ipKey = `ip:${req.ip}`;
+  const wait = registrationsByIp.retryAfter(ipKey);
+  if (wait > 0) { tooMany(res, wait); return; }
+
+  const weak = passwordProblem(password);
+  if (weak) {
+    res.status(400).json({ error: weak });
+    return;
+  }
+
   const [existing] = await db
     .select({ id: sellersTable.id })
     .from(sellersTable)
@@ -35,6 +58,7 @@ router.post("/auth/register", async (req, res): Promise<void> => {
     return;
   }
 
+  registrationsByIp.fail(ipKey); // counts every account created from this IP
   const passwordHash = await bcrypt.hash(password, 12);
   const [seller] = await db
     .insert(sellersTable)
@@ -54,6 +78,15 @@ router.post("/auth/login", async (req, res): Promise<void> => {
   }
 
   const { email: identifier, password } = parsed.data;
+
+  const accountKey = `acct:${identifier.toLowerCase().trim()}`;
+  const ipKey = `ip:${req.ip}`;
+  const wait = Math.max(loginFailuresByAccount.retryAfter(accountKey), loginFailuresByIp.retryAfter(ipKey));
+  if (wait > 0) { tooMany(res, wait); return; }
+  const recordFailure = () => {
+    loginFailuresByAccount.fail(accountKey);
+    loginFailuresByIp.fail(ipKey);
+  };
 
   let seller: typeof sellersTable.$inferSelect | undefined;
 
@@ -81,15 +114,18 @@ router.post("/auth/login", async (req, res): Promise<void> => {
   }
 
   if (!seller) {
+    recordFailure();
     res.status(401).json({ error: "Invalid email/username or password" });
     return;
   }
 
   const valid = await bcrypt.compare(password, seller.passwordHash);
   if (!valid) {
+    recordFailure();
     res.status(401).json({ error: "Invalid email/username or password" });
     return;
   }
+  loginFailuresByAccount.reset(accountKey);
 
   const token = signToken({ sellerId: seller.id, email: seller.email });
   res.cookie("auth_token", token, COOKIE_OPTIONS);

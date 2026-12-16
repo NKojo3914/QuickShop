@@ -1,7 +1,9 @@
 import crypto from "node:crypto";
 import { Router, type IRouter, type Request } from "express";
 import { eq, and, lt, isNull, isNotNull, sql } from "drizzle-orm";
-import { db, pool, storesTable, ordersTable } from "@workspace/db";
+import bcrypt from "bcrypt";
+import { db, pool, storesTable, ordersTable, sellersTable } from "@workspace/db";
+import { FailureLimiter } from "../lib/rateLimit";
 import { requireAuth } from "../middlewares/requireAuth";
 import {
   initTransaction,
@@ -19,6 +21,9 @@ import {
 } from "../lib/paystack";
 
 const router: IRouter = Router();
+
+// Wrong passwords when changing payout details, per seller.
+const payoutPasswordFailures = new FailureLimiter(5, 15 * 60 * 1000);
 
 type Order = typeof ordersTable.$inferSelect;
 type Store = typeof storesTable.$inferSelect;
@@ -132,16 +137,34 @@ router.post("/stores/:slug/payout-recipient", requireAuth, async (req, res): Pro
   if (!store) { res.status(404).json({ error: "Store not found" }); return; }
   if (store.sellerId !== res.locals.seller.sellerId) { res.status(403).json({ error: "Forbidden" }); return; }
 
-  const { type, accountNumber, bankCode, accountName } = req.body as {
+  const { type, accountNumber, bankCode, accountName, password } = req.body as {
     type?: "mobile_money" | "ghipss" | "nuban";
     accountNumber?: string;
     bankCode?: string;
     accountName?: string;
+    password?: string;
   };
   if (!type || !accountNumber || !bankCode || !accountName) {
     res.status(400).json({ error: "type, accountNumber, bankCode, and accountName are required" });
     return;
   }
+
+  // Changing where money goes needs the password again, so a stolen session
+  // cookie alone can't redirect payouts.
+  const failKey = `seller:${res.locals.seller.sellerId}`;
+  const wait = payoutPasswordFailures.retryAfter(failKey);
+  if (wait > 0) {
+    res.setHeader("Retry-After", String(wait));
+    res.status(429).json({ error: "Too many wrong passwords. Try again later." });
+    return;
+  }
+  const [seller] = await db.select().from(sellersTable).where(eq(sellersTable.id, res.locals.seller.sellerId));
+  if (!password || !seller || !(await bcrypt.compare(password, seller.passwordHash))) {
+    payoutPasswordFailures.fail(failKey);
+    res.status(401).json({ error: "Your password is incorrect." });
+    return;
+  }
+  payoutPasswordFailures.reset(failKey);
   try {
     const recipient = await createRecipient({
       type, name: accountName, accountNumber, bankCode, currency: store.currency || "GHS",

@@ -52,6 +52,10 @@ export function PayoutSetupDialog({
   const [accountNumber, setAccountNumber] = useState(existing.accountNumber || "");
   const [accountName, setAccountName] = useState(existing.accountName || "");
   const [saving, setSaving] = useState(false);
+  const [password, setPassword] = useState("");
+  useEffect(() => {
+    if (!open) setPassword("");
+  }, [open]);
 
   // Lazy-load banks the first time the dialog opens.
   useEffect(() => {
@@ -85,6 +89,14 @@ export function PayoutSetupDialog({
       });
       return;
     }
+    if (!password) {
+      toast({
+        variant: "destructive",
+        title: "Password needed",
+        description: "Enter your QuickShop password to confirm this change.",
+      });
+      return;
+    }
     const bank = banks.find((b) => b.code === bankCode);
     // Paystack accepts "mobile_money", "ghipss", or "nuban" — derive from the bank.type.
     const type =
@@ -105,6 +117,7 @@ export function PayoutSetupDialog({
           bankCode,
           accountNumber: accountNumber.trim(),
           accountName: accountName.trim(),
+          password,
         }),
       });
       const data = await res.json();
@@ -177,6 +190,19 @@ export function PayoutSetupDialog({
               value={accountName}
               onChange={(e) => setAccountName(e.target.value)}
               placeholder="The name on the account"
+              disabled={saving}
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="payoutPassword">Your QuickShop password</Label>
+            <Input
+              id="payoutPassword"
+              type="password"
+              autoComplete="current-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Required to change where payouts go"
               disabled={saving}
             />
           </div>

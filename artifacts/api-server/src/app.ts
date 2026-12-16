@@ -11,6 +11,11 @@ import { logger } from "./lib/logger";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const app: Express = express();
+// Behind Netlify + Render's proxies: take the client address from
+// X-Forwarded-For so per-IP limits and req.protocol work. The leftmost entry
+// can be spoofed, so per-IP limits are only a backstop to per-account ones.
+app.set("trust proxy", true);
+app.disable("x-powered-by");
 
 app.use(
   pinoHttp({

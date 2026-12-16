@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
 import { eq, inArray } from "drizzle-orm";
 import { db, productsTable, storesTable, productVariantsTable, productImagesTable } from "@workspace/db";
-import { requireAuth } from "../middlewares/requireAuth";
+import { requireAuth, optionalSellerId } from "../middlewares/requireAuth";
 import {
   CreateProductParams,
   CreateProductBody,
@@ -93,6 +93,19 @@ async function replaceImages(productId: number, urls: string[]) {
   }
 }
 
+// The floor price is the seller's private negotiation minimum: only the
+// store's owner may see it.
+async function isStoreOwner(req: import("express").Request, storeId: number): Promise<boolean> {
+  const sellerId = optionalSellerId(req);
+  if (sellerId === null) return false;
+  const [store] = await db.select({ sellerId: storesTable.sellerId }).from(storesTable).where(eq(storesTable.id, storeId));
+  return store?.sellerId === sellerId;
+}
+
+function hideFloor<T extends { floorPrice?: unknown }>(product: T): T {
+  return { ...product, floorPrice: null };
+}
+
 // ─── Routes ──────────────────────────────────────────────────────────────────
 
 router.get("/stores/:storeId/products", async (req, res): Promise<void> => {
@@ -105,7 +118,9 @@ router.get("/stores/:storeId/products", async (req, res): Promise<void> => {
     .where(eq(productsTable.storeId, params.data.storeId))
     .orderBy(productsTable.createdAt);
 
-  res.json(ListProductsResponse.parse(await attachRelated(products)));
+  const withRelated = await attachRelated(products);
+  const owner = await isStoreOwner(req, params.data.storeId);
+  res.json(ListProductsResponse.parse(owner ? withRelated : withRelated.map(hideFloor)));
 });
 
 router.post("/stores/:storeId/products", requireAuth, async (req, res): Promise<void> => {
@@ -184,7 +199,8 @@ router.get("/products/:id", async (req, res): Promise<void> => {
   if (!product) { res.status(404).json({ error: "Product not found" }); return; }
 
   const [withRelated] = await attachRelated([product]);
-  res.json(GetProductResponse.parse(withRelated));
+  const owner = await isStoreOwner(req, product.storeId);
+  res.json(GetProductResponse.parse(owner ? withRelated : hideFloor(withRelated)));
 });
 
 router.patch("/products/:id", requireAuth, async (req, res): Promise<void> => {

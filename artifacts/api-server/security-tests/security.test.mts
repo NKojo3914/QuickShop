@@ -182,6 +182,40 @@ describe("telegram routes (in-process)", async () => {
   });
 });
 
+describe("auth and store routes (in-process)", async () => {
+  const { default: authRouter } = await import("../src/routes/auth.ts");
+  const { default: storesRouter } = await import("../src/routes/stores.ts");
+  const { FailureLimiter, passwordProblem } = await import("../src/lib/rateLimit.ts");
+  const auth = await serve(authRouter);
+  const stores = await serve(storesRouter);
+  after(() => { auth.close(); stores.close(); });
+
+  test("SEC-10: the API rejects weak passwords even if the frontend is skipped", async () => {
+    for (const password of ["a", "1234567", "password123", "aaaaaaaaaa"]) {
+      const res = await fetch(`${auth.base}/api/auth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "x@example.test", password }),
+      });
+      assert.equal(res.status, 400, `accepted weak password ${JSON.stringify(password)}`);
+    }
+    assert.equal(passwordProblem("correct-horse-battery"), null);
+  });
+
+  test("SEC-10: failure limiter blocks after the limit and resets on success", () => {
+    const l = new FailureLimiter(3, 60_000);
+    for (let i = 0; i < 3; i++) { assert.equal(l.retryAfter("k"), 0); l.fail("k"); }
+    assert.ok(l.retryAfter("k") > 0);
+    assert.equal(l.retryAfter("other"), 0);
+    l.reset("k");
+    assert.equal(l.retryAfter("k"), 0);
+  });
+
+  test("SEC-23: store summary requires a seller session", async () => {
+    assert.equal((await fetch(`${stores.base}/api/stores/1/summary`)).status, 401);
+  });
+});
+
 // ─── Part B: HTTP checks against a running API ───────────────────────────────
 const BASE = process.env.SEC_BASE_URL?.replace(/\/+$/, "");
 const SLUG = process.env.SEC_STORE_SLUG;
@@ -225,6 +259,17 @@ describe("HTTP API", { skip: !BASE || !SLUG || !STORE_ID ? "set SEC_BASE_URL, SE
   test("SEC-12: Telegram setup requires authentication", { skip: !SIDE_EFFECTS && "side effects disabled" }, async () => {
     const res = await fetch(`${BASE}/api/stores/${SLUG}/telegram/setup`, { method: "POST" });
     assert.ok([401, 403].includes(res.status), `unauthenticated telegram setup returned ${res.status}`);
+  });
+
+  test("SEC-13: public product list does not expose floor prices", async () => {
+    const res = await fetch(`${BASE}/api/stores/${STORE_ID}/products`);
+    assert.equal(res.status, 200);
+    const products = (await res.json()) as { floorPrice?: string | null }[];
+    assert.ok(products.every((p) => p.floorPrice == null), "a public product response includes floorPrice");
+  });
+
+  test("SEC-23: store summary requires authentication", async () => {
+    assert.equal((await fetch(`${BASE}/api/stores/${STORE_ID}/summary`)).status, 401);
   });
 
   test("SEC-14: unknown routes / errors do not leak internals", async () => {

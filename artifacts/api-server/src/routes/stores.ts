@@ -129,7 +129,7 @@ router.patch("/stores/:slug", requireAuth, async (req, res): Promise<void> => {
   res.json(UpdateStoreResponse.parse(store));
 });
 
-router.get("/stores/:storeId/summary", async (req, res): Promise<void> => {
+router.get("/stores/:storeId/summary", requireAuth, async (req, res): Promise<void> => {
   const raw = Array.isArray(req.params.storeId) ? req.params.storeId[0] : req.params.storeId;
   const storeId = parseInt(raw, 10);
 
@@ -145,6 +145,10 @@ router.get("/stores/:storeId/summary", async (req, res): Promise<void> => {
 
   if (!store) {
     res.status(404).json({ error: "Store not found" });
+    return;
+  }
+  if (store.sellerId !== res.locals.seller.sellerId) {
+    res.status(403).json({ error: "You do not own this store" });
     return;
   }
 
