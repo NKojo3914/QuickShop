@@ -345,10 +345,40 @@ export default function Dashboard() {
     if (telegramToken) {
       try {
         await setupTelegramWebhookMutation.mutateAsync({ slug: store.slug });
-      } catch { /* polling mode fallback */ }
+      } catch (err) {
+        const data = (err as { data?: { error?: string } })?.data;
+        toast({
+          variant: "destructive",
+          title: "Saved, but Telegram didn't accept the bot",
+          description: data?.error || "Check the bot token and try Save & Connect again.",
+        });
+        return;
+      }
     }
     toast({ title: "Telegram bot connected!", description: "Your bot is now linked to your store." });
     setIsTelegramSettingsOpen(false);
+  };
+
+  const handleGetRegisterCode = async (): Promise<string | null> => {
+    if (!store?.slug) return null;
+    try {
+      const res = await fetch(`/api/stores/${encodeURIComponent(store.slug)}/telegram/register-code`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not create a code");
+      return data.code as string;
+    } catch (err) {
+      toast({
+        variant: "destructive",
+        title: "Couldn't get a registration code",
+        description: err instanceof Error ? err.message : String(err),
+      });
+      return null;
+    }
   };
 
   const handleSaveCurrency = async () => {
@@ -773,6 +803,7 @@ export default function Dashboard() {
         setTelegramUsername={setTelegramUsername}
         storeTelegramBotUsername={store?.telegramBotUsername}
         onSave={handleSaveTelegramSettings}
+        onGetRegisterCode={handleGetRegisterCode}
         isUpdatePending={updateStoreMutation.isPending}
         isWebhookPending={setupTelegramWebhookMutation.isPending}
       />

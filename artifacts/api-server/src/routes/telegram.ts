@@ -4,16 +4,32 @@ import { db, storesTable, processedTelegramUpdatesTable } from "@workspace/db";
 import { pool } from "@workspace/db";
 import { SetupTelegramWebhookParams, SetupTelegramWebhookResponse } from "@workspace/api-zod";
 import { processTelegramUpdate } from "../lib/telegramCore";
+import { requireAuth } from "../middlewares/requireAuth";
+import {
+  isValidTelegramWebhookSecret,
+  setWebhookBody,
+  generateRegisterCode,
+  REGISTER_CODE_TTL_MS,
+} from "../lib/telegramSecurity";
 
 const router: IRouter = Router();
 
 router.post("/telegram/webhook/:storeId", async (req, res): Promise<void> => {
-  // Respond immediately — prevents Telegram from retrying due to slow AI calls.
-  res.json({ ok: true });
-
   const raw = Array.isArray(req.params.storeId) ? req.params.storeId[0] : req.params.storeId;
   const storeId = parseInt(raw, 10);
-  if (isNaN(storeId)) return;
+  if (isNaN(storeId)) {
+    res.status(404).json({ error: "Not found" });
+    return;
+  }
+
+  // Only Telegram knows the secret we gave it in setWebhook. Anything else is forged.
+  if (!isValidTelegramWebhookSecret(storeId, req.header("x-telegram-bot-api-secret-token"))) {
+    res.status(401).json({ error: "Unauthorized" });
+    return;
+  }
+
+  // Respond immediately — prevents Telegram from retrying due to slow AI calls.
+  res.json({ ok: true });
 
   const body = req.body as Record<string, unknown>;
   const updateId = typeof body.update_id === "number" ? body.update_id : null;
@@ -75,7 +91,7 @@ router.post("/telegram/webhook/:storeId", async (req, res): Promise<void> => {
   });
 });
 
-router.post("/stores/:slug/telegram/setup", async (req, res): Promise<void> => {
+router.post("/stores/:slug/telegram/setup", requireAuth, async (req, res): Promise<void> => {
   const params = SetupTelegramWebhookParams.safeParse(req.params);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -85,6 +101,10 @@ router.post("/stores/:slug/telegram/setup", async (req, res): Promise<void> => {
   const [store] = await db.select().from(storesTable).where(eq(storesTable.slug, params.data.slug));
   if (!store) {
     res.status(404).json({ error: "Store not found" });
+    return;
+  }
+  if (store.sellerId !== res.locals.seller.sellerId) {
+    res.status(403).json({ error: "You do not own this store" });
     return;
   }
   if (!store.telegramBotToken) {
@@ -124,7 +144,7 @@ router.post("/stores/:slug/telegram/setup", async (req, res): Promise<void> => {
     const tgRes = await fetch(`https://api.telegram.org/bot${store.telegramBotToken}/setWebhook`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: webhookUrl }),
+      body: setWebhookBody(store.id, webhookUrl),
     });
     const tgData = (await tgRes.json()) as { ok: boolean; description?: string };
 
@@ -144,6 +164,34 @@ router.post("/stores/:slug/telegram/setup", async (req, res): Promise<void> => {
     req.log.error({ err }, "Failed to register Telegram webhook");
     res.status(400).json({ error: "Failed to connect to Telegram. Check your bot token." });
   }
+});
+
+// POST /stores/:slug/telegram/register-code — one-time code the seller sends to
+// the bot as `/register <code>` to receive order notifications.
+router.post("/stores/:slug/telegram/register-code", requireAuth, async (req, res): Promise<void> => {
+  const slug = Array.isArray(req.params.slug) ? req.params.slug[0] : req.params.slug;
+  const [store] = await db.select().from(storesTable).where(eq(storesTable.slug, slug));
+  if (!store) {
+    res.status(404).json({ error: "Store not found" });
+    return;
+  }
+  if (store.sellerId !== res.locals.seller.sellerId) {
+    res.status(403).json({ error: "You do not own this store" });
+    return;
+  }
+  if (!store.telegramBotToken) {
+    res.status(400).json({ error: "Connect a Telegram bot first" });
+    return;
+  }
+
+  const code = generateRegisterCode();
+  const expiresAt = new Date(Date.now() + REGISTER_CODE_TTL_MS);
+  await db
+    .update(storesTable)
+    .set({ telegramRegisterCode: code, telegramRegisterCodeExpiresAt: expiresAt })
+    .where(eq(storesTable.id, store.id));
+
+  res.json({ code, expiresAt: expiresAt.toISOString() });
 });
 
 export default router;

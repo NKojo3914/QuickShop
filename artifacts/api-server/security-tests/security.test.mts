@@ -133,6 +133,55 @@ describe("orders routes (in-process)", async () => {
   });
 });
 
+describe("telegram routes (in-process)", async () => {
+  const { default: telegramRouter } = await import("../src/routes/telegram.ts");
+  const { telegramWebhookSecret, registerCodesMatch, generateRegisterCode } = await import(
+    "../src/lib/telegramSecurity.ts"
+  );
+  const { base, close } = await serve(telegramRouter);
+  after(close);
+
+  const post = (url: string, headers: Record<string, string> = {}) =>
+    fetch(`${base}${url}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: "{}", // empty update: nothing is processed even when accepted
+    });
+
+  test("SEC-08: webhook without the secret header is rejected", async () => {
+    assert.equal((await post("/api/telegram/webhook/1")).status, 401);
+  });
+
+  test("SEC-08: webhook with a wrong secret, or another store's secret, is rejected", async () => {
+    assert.equal((await post("/api/telegram/webhook/1", { "X-Telegram-Bot-Api-Secret-Token": "guess" })).status, 401);
+    const otherStore = telegramWebhookSecret(2);
+    assert.equal((await post("/api/telegram/webhook/1", { "X-Telegram-Bot-Api-Secret-Token": otherStore })).status, 401);
+  });
+
+  test("SEC-08: webhook with the store's secret is accepted", async () => {
+    const res = await post("/api/telegram/webhook/1", { "X-Telegram-Bot-Api-Secret-Token": telegramWebhookSecret(1) });
+    assert.equal(res.status, 200);
+  });
+
+  test("SEC-12: Telegram setup requires a seller session", async () => {
+    assert.equal((await post("/api/stores/any-store/telegram/setup")).status, 401);
+  });
+
+  test("SEC-06: registration codes can only be issued to a seller session", async () => {
+    assert.equal((await post("/api/stores/any-store/telegram/register-code")).status, 401);
+  });
+
+  test("SEC-06: registration codes are random, single-format and compared exactly", () => {
+    const a = generateRegisterCode();
+    assert.match(a, /^[A-HJ-NP-Z2-9]{8}$/);
+    assert.notEqual(a, generateRegisterCode());
+    assert.ok(registerCodesMatch(a, ` ${a.toLowerCase()} `));
+    assert.equal(registerCodesMatch(a, a.slice(0, 7)), false);
+    assert.equal(registerCodesMatch(null, a), false);
+    assert.equal(registerCodesMatch(a, ""), false);
+  });
+});
+
 // ─── Part B: HTTP checks against a running API ───────────────────────────────
 const BASE = process.env.SEC_BASE_URL?.replace(/\/+$/, "");
 const SLUG = process.env.SEC_STORE_SLUG;

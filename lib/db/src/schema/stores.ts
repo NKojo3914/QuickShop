@@ -19,6 +19,9 @@ export const storesTable = pgTable("stores", {
   telegramBotToken: text("telegram_bot_token"),
   telegramBotUsername: text("telegram_bot_username"),
   sellerTelegramChatId: text("seller_telegram_chat_id"),
+  // One-time code the seller sends as `/register <code>` to link their chat.
+  telegramRegisterCode: text("telegram_register_code"),
+  telegramRegisterCodeExpiresAt: timestamp("telegram_register_code_expires_at", { withTimezone: true }),
   currency: text("currency").notNull().default("GHS"),
   sellerId: integer("seller_id").references(() => sellersTable.id, { onDelete: "set null" }),
 

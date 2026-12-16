@@ -1,6 +1,7 @@
 import { eq, desc, and, gt } from "drizzle-orm";
 import { db, storesTable, productsTable, conversations, messages, ordersTable, promoCodesTable } from "@workspace/db";
 import { GoogleGenerativeAI } from "@google/generative-ai";
+import { registerCodesMatch } from "./telegramSecurity";
 import {
   initTransaction,
   generatePaymentReference,
@@ -356,7 +357,10 @@ export async function processTelegramUpdate(
   const userText = (message?.text as string | undefined)?.trim() || (message?.caption as string | undefined)?.trim();
   if (!message || !userText) return;
 
-  const chatId = (message.chat as { id: number }).id;
+  const chat = message.chat as { id: number; type?: string };
+  // The bot is a one-to-one shop assistant: ignore groups and channels.
+  if (chat.type !== "private") return;
+  const chatId = chat.id;
   const from = message.from as { first_name?: string; last_name?: string } | undefined;
   const firstName = from?.first_name || "";
   const lastName = from?.last_name || "";
@@ -429,8 +433,32 @@ export async function processTelegramUpdate(
   }
 
   // /register command — lets the seller link their Telegram chat for order notifications
-  if (userText === "/register") {
-    await db.update(storesTable).set({ sellerTelegramChatId: String(chatId) }).where(eq(storesTable.id, storeId));
+  // Requires a one-time code from the dashboard, so only the real seller can link.
+  if (userText === "/register" || userText.startsWith("/register ") || userText.startsWith("/register@")) {
+    const given = userText.split(/\s+/)[1] ?? "";
+    const valid =
+      given !== "" &&
+      store.telegramRegisterCodeExpiresAt !== null &&
+      store.telegramRegisterCodeExpiresAt.getTime() > Date.now() &&
+      registerCodesMatch(store.telegramRegisterCode, given);
+
+    if (!valid) {
+      await sendTelegramMessage(
+        store.telegramBotToken,
+        chatId,
+        `To link this chat for order notifications, open your QuickShop dashboard → *Telegram settings* → *Get registration code*, then send the command it shows you (for example \`/register ABCD2345\`). Codes expire after 15 minutes.`,
+      );
+      return;
+    }
+
+    // Single use: only succeeds if the code is still the one we checked.
+    const linked = await db
+      .update(storesTable)
+      .set({ sellerTelegramChatId: String(chatId), telegramRegisterCode: null, telegramRegisterCodeExpiresAt: null })
+      .where(and(eq(storesTable.id, storeId), eq(storesTable.telegramRegisterCode, store.telegramRegisterCode!)))
+      .returning({ id: storesTable.id });
+    if (linked.length === 0) return;
+
     await sendTelegramMessage(
       store.telegramBotToken,
       chatId,

@@ -1,4 +1,5 @@
-import { Send, Loader2 } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Send, Loader2, Copy, Check } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -21,6 +22,7 @@ export interface TelegramSettingsDialogProps {
   onSave: () => void;
   isUpdatePending: boolean;
   isWebhookPending: boolean;
+  onGetRegisterCode: () => Promise<string | null>;
 }
 
 export function TelegramSettingsDialog({
@@ -34,7 +36,34 @@ export function TelegramSettingsDialog({
   onSave,
   isUpdatePending,
   isWebhookPending,
+  onGetRegisterCode,
 }: TelegramSettingsDialogProps) {
+  const [registerCode, setRegisterCode] = useState<string | null>(null);
+  const [isCodeLoading, setIsCodeLoading] = useState(false);
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!open) { setRegisterCode(null); setCopied(false); }
+  }, [open]);
+
+  const botHandle = storeTelegramBotUsername?.replace(/^@/, "") ?? "";
+  const registerCommand = registerCode ? `/register ${registerCode}` : "";
+
+  const handleGetCode = async () => {
+    setIsCodeLoading(true);
+    setCopied(false);
+    try {
+      setRegisterCode(await onGetRegisterCode());
+    } finally {
+      setIsCodeLoading(false);
+    }
+  };
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(registerCommand);
+      setCopied(true);
+    } catch { /* clipboard blocked: the command is still visible to copy by hand */ }
+  };
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[500px] rounded-3xl">
@@ -69,7 +98,26 @@ export function TelegramSettingsDialog({
           {storeTelegramBotUsername && (
             <div className="bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-xl p-3 text-sm text-blue-700 dark:text-blue-300">
               <p className="font-medium mb-1">To receive order notifications:</p>
-              <p>Open your bot (<a href={`https://t.me/${storeTelegramBotUsername.replace(/^@/, '')}`} target="_blank" rel="noopener noreferrer" className="underline font-mono">@{storeTelegramBotUsername.replace(/^@/, '')}</a>) and send it <span className="font-mono bg-blue-100 dark:bg-blue-900 px-1 rounded">/register</span>. You'll get a confirmation and receive a Telegram message each time a customer places an order.</p>
+              {registerCode ? (
+                <div className="space-y-2">
+                  <p>Send this to your bot (<a href={`https://t.me/${botHandle}`} target="_blank" rel="noopener noreferrer" className="underline font-mono">@{botHandle}</a>) within 15 minutes:</p>
+                  <div className="flex items-center gap-2">
+                    <code className="flex-1 font-mono text-base bg-blue-100 dark:bg-blue-900 px-2 py-1.5 rounded select-all">{registerCommand}</code>
+                    <Button type="button" size="sm" variant="outline" onClick={handleCopy} aria-label="Copy command">
+                      {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                    </Button>
+                  </div>
+                  <p className="text-xs">The code works once. Keep it private: whoever sends it receives your order notifications.</p>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <p>Get a one-time code, then send it to your bot (<a href={`https://t.me/${botHandle}`} target="_blank" rel="noopener noreferrer" className="underline font-mono">@{botHandle}</a>). You'll get a confirmation and a Telegram message each time a customer places an order.</p>
+                  <Button type="button" size="sm" variant="outline" onClick={handleGetCode} disabled={isCodeLoading}>
+                    {isCodeLoading && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
+                    Get registration code
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </div>

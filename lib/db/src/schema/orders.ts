@@ -33,6 +33,8 @@ export const ordersTable = pgTable("orders", {
   // on receipt. Seller enters it to release escrow.
   deliveryCode: text("delivery_code"),
   deliveryCodeVerifiedAt: timestamp("delivery_code_verified_at", { withTimezone: true }),
+  // Wrong delivery-code attempts. Release is locked after MAX_DELIVERY_CODE_ATTEMPTS.
+  deliveryCodeAttempts: integer("delivery_code_attempts").notNull().default(0),
 
   // ── Shipping / escrow release ────────────────────────────────────────────────
   shippedAt: timestamp("shipped_at", { withTimezone: true }),

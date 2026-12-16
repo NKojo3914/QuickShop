@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { Router, type IRouter, type Request } from "express";
-import { eq, and, lt, isNull, isNotNull } from "drizzle-orm";
-import { db, storesTable, ordersTable } from "@workspace/db";
+import { eq, and, lt, isNull, isNotNull, sql } from "drizzle-orm";
+import { db, pool, storesTable, ordersTable } from "@workspace/db";
 import { requireAuth } from "../middlewares/requireAuth";
 import {
   initTransaction,
@@ -20,6 +20,74 @@ import {
 } from "../lib/paystack";
 
 const router: IRouter = Router();
+
+type Order = typeof ordersTable.$inferSelect;
+type Store = typeof storesTable.$inferSelect;
+
+const MAX_DELIVERY_CODE_ATTEMPTS = 5;
+
+// Paystack transfer references must be 16-50 chars of [a-z0-9_-]. A fixed
+// reference per order and purpose lets Paystack reject a duplicate transfer.
+const transferReference = (kind: "payout" | "delivery", orderId: number) =>
+  `qs-${kind}-order-${String(orderId).padStart(6, "0")}`;
+
+/**
+ * Atomically claim an order for payout. Only one caller can win: the row must
+ * still be paid, unreleased and unrefunded. Returns null if someone else got it.
+ */
+async function claimOrderForRelease(orderId: number): Promise<Order | null> {
+  const [claimed] = await db
+    .update(ordersTable)
+    .set({ releasedAt: new Date(), payoutStatus: "processing" })
+    .where(and(
+      eq(ordersTable.id, orderId),
+      eq(ordersTable.paymentStatus, "paid"),
+      isNull(ordersTable.releasedAt),
+      isNull(ordersTable.refundedAt),
+    ))
+    .returning();
+  return claimed ?? null;
+}
+
+/** Atomically claim an order for a refund (same rules as release). */
+async function claimOrderForRefund(orderId: number, extra = sql`true`): Promise<Order | null> {
+  const [claimed] = await db
+    .update(ordersTable)
+    .set({ refundedAt: new Date() })
+    .where(and(
+      eq(ordersTable.id, orderId),
+      eq(ordersTable.paymentStatus, "paid"),
+      isNull(ordersTable.releasedAt),
+      isNull(ordersTable.refundedAt),
+      extra,
+    ))
+    .returning();
+  return claimed ?? null;
+}
+
+/** Give back a refund claim when the Paystack refund itself failed. */
+async function releaseRefundClaim(orderId: number): Promise<void> {
+  await db.update(ordersTable).set({ refundedAt: null }).where(eq(ordersTable.id, orderId));
+}
+
+/** Paystack refund; throws unless Paystack accepted it. */
+async function paystackRefund(transaction: string | null, amountMajor: number | undefined) {
+  if (!transaction) throw new Error("Order has no payment reference");
+  const refundRes = await fetch("https://api.paystack.co/refund", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      transaction,
+      amount: amountMajor !== undefined ? Math.round(amountMajor * 100) : undefined,
+    }),
+  });
+  const data = (await refundRes.json()) as { status?: boolean; message?: string; data?: { reference?: string } };
+  if (!data.status) throw new Error(`Paystack refund failed${data.message ? `: ${data.message}` : ""}`);
+  return data;
+}
 
 function publicBaseUrl(req: Request): string {
   return (
@@ -308,6 +376,7 @@ router.post("/orders/:id/verify-delivery", requireAuth, async (req, res): Promis
       const result = await releaseFundsToVendor(order, store, "manual");
       res.json(result);
     } catch (err) {
+      if (err instanceof AlreadySettledError) { res.status(409).json({ error: err.message }); return; }
       console.error("verify-delivery fallback release error:", err);
       res.status(502).json({ error: err instanceof Error ? err.message : "Release failed" });
     }
@@ -325,8 +394,29 @@ router.post("/orders/:id/verify-delivery", requireAuth, async (req, res): Promis
     return;
   }
 
-  if (!code || code.trim() !== order.deliveryCode) {
-    res.status(400).json({ error: "Incorrect delivery code. Ask the buyer for their 6-digit code." });
+  if (order.deliveryCodeAttempts >= MAX_DELIVERY_CODE_ATTEMPTS) {
+    res.status(423).json({
+      error: "Too many wrong delivery codes for this order. Contact QuickShop support to release it.",
+    });
+    return;
+  }
+
+  const given = Buffer.from((code ?? "").trim());
+  const expected = Buffer.from(order.deliveryCode);
+  const codeOk = given.length === expected.length && crypto.timingSafeEqual(given, expected);
+  if (!codeOk) {
+    // Count atomically so parallel guesses can't slip past the limit.
+    const [after] = await db
+      .update(ordersTable)
+      .set({ deliveryCodeAttempts: sql`${ordersTable.deliveryCodeAttempts} + 1` })
+      .where(eq(ordersTable.id, order.id))
+      .returning({ attempts: ordersTable.deliveryCodeAttempts });
+    const left = Math.max(0, MAX_DELIVERY_CODE_ATTEMPTS - (after?.attempts ?? MAX_DELIVERY_CODE_ATTEMPTS));
+    res.status(400).json({
+      error: left > 0
+        ? `Incorrect delivery code. Ask the buyer for their 6-digit code. ${left} attempt${left === 1 ? "" : "s"} left.`
+        : "Incorrect delivery code. This order is now locked; contact QuickShop support.",
+    });
     return;
   }
 
@@ -335,6 +425,7 @@ router.post("/orders/:id/verify-delivery", requireAuth, async (req, res): Promis
     const result = await releaseFundsToVendor(order, store, "delivery_code");
     res.json(result);
   } catch (err) {
+    if (err instanceof AlreadySettledError) { res.status(409).json({ error: err.message }); return; }
     console.error("verify-delivery release error:", err);
     res.status(502).json({ error: err instanceof Error ? err.message : "Release failed" });
   }
@@ -358,42 +449,42 @@ router.post("/orders/:id/refund", requireAuth, async (req, res): Promise<void> =
   if (order.refundedAt) {
     res.status(409).json({ error: "Already refunded" }); return;
   }
+  if (order.releasedAt) {
+    res.status(409).json({ error: "Funds were already released to the seller; this order can't be refunded here." }); return;
+  }
+
+  // Claim first, so a parallel release or refund can't also go through.
+  const claimed = await claimOrderForRefund(order.id);
+  if (!claimed) {
+    res.status(409).json({ error: "This order was just released or refunded." }); return;
+  }
+
+  let refundData: Awaited<ReturnType<typeof paystackRefund>>;
+  try {
+    refundData = await paystackRefund(
+      order.paymentReference,
+      order.totalCharged ? parseFloat(order.totalCharged as unknown as string) : undefined,
+    );
+  } catch (err) {
+    await releaseRefundClaim(order.id);
+    res.status(502).json({ error: err instanceof Error ? err.message : "Refund failed" });
+    return;
+  }
 
   try {
-    // Refund buyer the full amount via Paystack
-    const refundRes = await fetch(`https://api.paystack.co/refund`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        transaction: order.paymentReference,
-        // Full amount back to buyer
-        amount: order.totalCharged ? Math.round(parseFloat(order.totalCharged as unknown as string) * 100) : undefined,
-      }),
-    });
-    const refundData = (await refundRes.json()) as { status?: boolean; data?: { reference?: string } };
-    if (!refundData.status) throw new Error("Paystack refund failed");
-
     const platformFee = order.platformFee
       ? parseFloat(order.platformFee as unknown as string)
       : calcPlatformFee(parseFloat((order.amount ?? "0") as unknown as string));
 
-    // Deduct platform fee from vendor's deposit
-    const currentDeposit = parseFloat((store.vendorDeposit ?? "0") as unknown as string);
-    const currentDebt = parseFloat((store.vendorDebt ?? "0") as unknown as string);
-    const newDeposit = Math.max(0, currentDeposit - platformFee);
-    const additionalDebt = platformFee > currentDeposit ? platformFee - currentDeposit : 0;
-
+    // Deduct the platform fee from the vendor's deposit; any shortfall becomes
+    // debt. Done in one SQL statement so concurrent refunds can't lose updates.
     await db.update(storesTable).set({
-      vendorDeposit: newDeposit.toFixed(2),
-      vendorDebt: (currentDebt + additionalDebt).toFixed(2),
+      vendorDeposit: sql`GREATEST(COALESCE(${storesTable.vendorDeposit}, 0) - ${platformFee}, 0)`,
+      vendorDebt: sql`COALESCE(${storesTable.vendorDebt}, 0) + GREATEST(${platformFee} - COALESCE(${storesTable.vendorDeposit}, 0), 0)`,
     }).where(eq(storesTable.id, store.id));
 
     const [updated] = await db.update(ordersTable).set({
       paymentStatus: "refunded",
-      refundedAt: new Date(),
       refundReference: refundData.data?.reference ?? null,
       status: "cancelled",
     }).where(eq(ordersTable.id, order.id)).returning();
@@ -408,7 +499,9 @@ router.post("/orders/:id/refund", requireAuth, async (req, res): Promise<void> =
 
     res.json({ ...updated, refundedAmount: order.totalCharged, platformFeeDeducted: platformFee });
   } catch (err) {
-    res.status(502).json({ error: err instanceof Error ? err.message : "Refund failed" });
+    // Paystack already refunded the buyer; keep the claim so nothing pays out again.
+    console.error(`Refund for order ${order.id} succeeded at Paystack but bookkeeping failed:`, err);
+    res.status(500).json({ error: "Refund sent, but the order record couldn't be fully updated. Contact support." });
   }
 });
 
@@ -454,10 +547,11 @@ router.post("/cron/auto-release", async (req, res): Promise<void> => {
 // Buyer paid but was unavailable for 48h after shipping.
 // → Refund product price to buyer (delivery fee + platform fee non-refundable)
 // → Transfer delivery fee to vendor
-async function handleBuyerGhost(
-  order: typeof ordersTable.$inferSelect,
-  store: typeof storesTable.$inferSelect,
-): Promise<void> {
+async function handleBuyerGhost(order: Order, store: Store): Promise<void> {
+  // Claim atomically; skip if the seller verified delivery or anything else won.
+  const claimed = await claimOrderForRefund(order.id, isNull(ordersTable.deliveryCodeVerifiedAt));
+  if (!claimed) return;
+
   const productAmount = parseFloat((order.amount ?? "0") as unknown as string);
   const deliveryFee = parseFloat((order.deliveryFee ?? "0") as unknown as string);
   const platformFee = parseFloat((order.platformFee ?? "0") as unknown as string);
@@ -466,17 +560,12 @@ async function handleBuyerGhost(
 
   // 1. Refund buyer: product price only (delivery + platform fee non-refundable)
   if (productAmount > 0) {
-    await fetch("https://api.paystack.co/refund", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        transaction: order.paymentReference,
-        amount: Math.round(productAmount * 100), // pesewas
-      }),
-    }).catch(console.error);
+    try {
+      await paystackRefund(order.paymentReference, productAmount);
+    } catch (err) {
+      await releaseRefundClaim(order.id); // retried on the next cron run
+      throw err;
+    }
   }
 
   // 2. Transfer delivery fee to vendor (compensates their courier cost)
@@ -487,7 +576,7 @@ async function handleBuyerGhost(
         amount: deliveryFee,
         recipientCode: store.paystackRecipientCode,
         reason: `Delivery fee compensation — ${ref} (buyer unavailable)`,
-        reference: `qs-delivery-${order.id}-${Date.now()}`,
+        reference: transferReference("delivery", order.id),
       });
       payoutRef = transfer.reference;
     } catch { /* log but don't block */ }
@@ -496,7 +585,6 @@ async function handleBuyerGhost(
   // 3. Update order
   await db.update(ordersTable).set({
     paymentStatus: "refunded",
-    refundedAt: new Date(),
     releasedAt: payoutRef ? new Date() : null,
     payoutReference: payoutRef,
     payoutStatus: payoutRef ? "pending" : null,
@@ -519,25 +607,38 @@ async function handleBuyerGhost(
 }
 
 // ─── Internal: release escrow to vendor (normal flow) ────────────────────────
+class AlreadySettledError extends Error {}
+
 async function releaseFundsToVendor(
-  order: typeof ordersTable.$inferSelect,
-  store: typeof storesTable.$inferSelect,
+  candidate: Order,
+  store: Store,
   trigger: "delivery_code" | "manual",
 ): Promise<Record<string, unknown>> {
   if (!store.paystackRecipientCode) {
     throw new Error("Add payout details in Store Settings before releasing funds.");
   }
 
+  // Exactly one request can get past this line for a given order.
+  const order = await claimOrderForRelease(candidate.id);
+  if (!order) throw new AlreadySettledError("Funds were already released or refunded for this order.");
+
   const productAmount = parseFloat((order.amount ?? "0") as unknown as string);
   const deliveryFee = parseFloat((order.deliveryFee ?? "0") as unknown as string);
   const vendorPayout = calcVendorPayout(productAmount, deliveryFee);
 
-  // Deduct any outstanding vendor debt from this payout
-  const currentDebt = parseFloat((store.vendorDebt ?? "0") as unknown as string);
-  const deductDebt = Math.min(currentDebt, vendorPayout);
+  // Take any outstanding vendor debt out of this payout, atomically: the store
+  // row is locked, so two payouts can't both deduct the same debt.
+  const debtResult = await pool.query<{ deducted: string }>(
+    `WITH s AS (SELECT id, COALESCE(vendor_debt, 0) AS debt FROM stores WHERE id = $1 FOR UPDATE)
+     UPDATE stores t SET vendor_debt = s.debt - LEAST(s.debt, $2::numeric)
+     FROM s WHERE t.id = s.id
+     RETURNING LEAST(s.debt, $2::numeric) AS deducted`,
+    [store.id, vendorPayout.toFixed(2)],
+  );
+  const deductDebt = parseFloat(debtResult.rows[0]?.deducted ?? "0");
   const finalPayout = Math.round((vendorPayout - deductDebt) * 100) / 100;
 
-  const transferRef = `qs-payout-${order.id}-${Date.now()}`;
+  const transferRef = transferReference("payout", order.id);
   // If Paystack refuses the transfer (e.g. the platform account is still a
   // "starter business" and can't pay third parties), the delivery is still
   // verified — we complete the order and flag the payout for manual settlement
@@ -565,7 +666,6 @@ async function releaseFundsToVendor(
 
   const now = new Date();
   await db.update(ordersTable).set({
-    releasedAt: now,
     receivedAt: order.receivedAt ?? now,
     deliveryCodeVerifiedAt: trigger === "delivery_code" ? now : order.deliveryCodeVerifiedAt,
     payoutReference: transfer?.reference ?? null,
@@ -573,13 +673,6 @@ async function releaseFundsToVendor(
     status: "completed",
     reviewToken,
   }).where(eq(ordersTable.id, order.id));
-
-  // Clear vendor debt if we deducted some
-  if (deductDebt > 0) {
-    await db.update(storesTable).set({
-      vendorDebt: (currentDebt - deductDebt).toFixed(2),
-    }).where(eq(storesTable.id, store.id));
-  }
 
   const cur = order.currency ?? store.currency ?? "GHS";
   const ref = `QS-${String(order.id).padStart(4, "0")}`;
@@ -627,11 +720,11 @@ router.post("/orders/:id/release", requireAuth, async (req, res): Promise<void> 
   if (order.paymentStatus !== "paid") { res.status(400).json({ error: "Order has not been paid" }); return; }
   if (order.releasedAt) { res.status(409).json({ error: "Funds already released" }); return; }
 
-  // Modern orders (with deliveryCode) must be shipped before releasing funds.
-  // Legacy orders without a deliveryCode skip this check so they aren't stuck.
-  if (order.deliveryCode && !order.shippedAt) {
+  // Orders with a delivery code are released only by entering the buyer's code
+  // (verify-delivery). Otherwise a seller could pay themselves without delivering.
+  if (order.deliveryCode) {
     res.status(400).json({
-      error: "Mark this order as shipped before releasing funds.",
+      error: "Enter the buyer's delivery code to release funds for this order.",
     });
     return;
   }
@@ -640,6 +733,7 @@ router.post("/orders/:id/release", requireAuth, async (req, res): Promise<void> 
     const result = await releaseFundsToVendor(order, store, "manual");
     res.json(result);
   } catch (err) {
+    if (err instanceof AlreadySettledError) { res.status(409).json({ error: err.message }); return; }
     res.status(502).json({ error: err instanceof Error ? err.message : "Transfer failed" });
   }
 });

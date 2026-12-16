@@ -19,15 +19,19 @@ const { logger } = await import("./lib/logger");
 const { startTelegramPolling } = await import("./lib/telegramPolling");
 const { pool, db, storesTable } = await import("@workspace/db");
 const { isNotNull } = await import("drizzle-orm");
+const { setWebhookBody } = await import("./lib/telegramSecurity");
 
 // Add columns introduced after the initial schema. Must run before any store
 // query, because Drizzle selects every column it knows about.
 try {
-  await pool.query(
-    `ALTER TABLE stores ADD COLUMN IF NOT EXISTS extra_whatsapp_numbers jsonb NOT NULL DEFAULT '[]'::jsonb`,
-  );
+  await pool.query(`
+    ALTER TABLE stores ADD COLUMN IF NOT EXISTS extra_whatsapp_numbers jsonb NOT NULL DEFAULT '[]'::jsonb;
+    ALTER TABLE stores ADD COLUMN IF NOT EXISTS telegram_register_code text;
+    ALTER TABLE stores ADD COLUMN IF NOT EXISTS telegram_register_code_expires_at timestamptz;
+    ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_code_attempts integer NOT NULL DEFAULT 0;
+  `);
 } catch (err) {
-  logger.error({ err }, "Could not ensure stores.extra_whatsapp_numbers column");
+  logger.error({ err }, "Could not ensure new stores/orders columns");
 }
 
 // Ensure Telegram dedup tables exist before accepting traffic.
@@ -68,7 +72,7 @@ if (webhookBase && !forcedPolling) {
       const res = await fetch(`https://api.telegram.org/bot${store.telegramBotToken}/setWebhook`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: webhookUrl }),
+        body: setWebhookBody(store.id, webhookUrl),
       });
       const data = (await res.json()) as { ok: boolean; description?: string };
       if (data.ok) {
