@@ -24,6 +24,8 @@ export interface Store {
   currency: string;
   /** @nullable */
   accentColor?: string | null;
+  /** @nullable */
+  extraWhatsappNumbers?: { label: string; number: string }[] | null;
   createdAt: Date;
   updatedAt: Date;
 }

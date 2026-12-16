@@ -1,4 +1,4 @@
-import { pgTable, text, serial, integer, timestamp, numeric } from "drizzle-orm/pg-core";
+import { pgTable, text, serial, integer, timestamp, numeric, jsonb } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 import { sellersTable } from "./sellers";
@@ -9,6 +9,12 @@ export const storesTable = pgTable("stores", {
   description: text("description"),
   slug: text("slug").notNull().unique(),
   whatsappNumber: text("whatsapp_number").notNull(),
+  // Additional WhatsApp numbers (e.g. other branches or staff). The primary
+  // number above stays the default; customers can pick one of these instead.
+  extraWhatsappNumbers: jsonb("extra_whatsapp_numbers")
+    .$type<{ label: string; number: string }[]>()
+    .notNull()
+    .default([]),
   logoUrl: text("logo_url"),
   telegramBotToken: text("telegram_bot_token"),
   telegramBotUsername: text("telegram_bot_username"),

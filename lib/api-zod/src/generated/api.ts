@@ -83,6 +83,7 @@ export const GetStoreBySlugResponse = zod.object({
   sellerTelegramChatId: zod.string().nullish(),
   currency: zod.string(),
   accentColor: zod.string().nullish(),
+  extraWhatsappNumbers: zod.array(zod.object({ label: zod.string(), number: zod.string() })).nullish(),
   createdAt: zod.coerce.date(),
   updatedAt: zod.coerce.date(),
 });
@@ -105,6 +106,15 @@ export const UpdateStoreBody = zod.object({
   currency: zod.string().optional(),
   deliveryFee: zod.string().optional(),
   accentColor: zod.string().optional(),
+  extraWhatsappNumbers: zod
+    .array(
+      zod.object({
+        label: zod.string().trim().max(40),
+        number: zod.string().trim().regex(/^\+?[1-9]\d{6,14}$/, "Must be a valid phone number, optionally starting with +"),
+      }),
+    )
+    .max(5)
+    .optional(),
 });
 
 export const UpdateStoreResponse = zod.object({
@@ -120,6 +130,7 @@ export const UpdateStoreResponse = zod.object({
   currency: zod.string(),
   deliveryFee: zod.string().nullish(),
   accentColor: zod.string().nullish(),
+  extraWhatsappNumbers: zod.array(zod.object({ label: zod.string(), number: zod.string() })).nullish(),
   createdAt: zod.coerce.date(),
   updatedAt: zod.coerce.date(),
 });

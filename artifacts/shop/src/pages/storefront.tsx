@@ -587,6 +587,7 @@ export default function Storefront() {
         onClear={clearCart}
         storeName={store?.name ?? ""}
         whatsappNumber={store?.whatsappNumber ?? ""}
+        extraWhatsappNumbers={store?.extraWhatsappNumbers}
         telegramBotUsername={store?.telegramBotUsername}
         currency={store?.currency ?? "GHS"}
       />

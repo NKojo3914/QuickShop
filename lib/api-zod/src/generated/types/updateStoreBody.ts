@@ -17,4 +17,5 @@ export interface UpdateStoreBody {
   currency?: string;
   deliveryFee?: string;
   accentColor?: string;
+  extraWhatsappNumbers?: { label: string; number: string }[];
 }

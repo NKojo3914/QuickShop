@@ -1,4 +1,5 @@
-import { ShoppingCart, Trash2, Plus, Minus, MessageCircle, Send, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ShoppingCart, Trash2, Plus, Minus, MessageCircle, Send, X, ChevronLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CartItem } from "@/hooks/use-cart";
 import { resolveImageUrl } from "@/lib/utils";
@@ -12,6 +13,7 @@ interface CartDrawerProps {
   onClear: () => void;
   storeName: string;
   whatsappNumber: string;
+  extraWhatsappNumbers?: { label: string; number: string }[] | null;
   telegramBotUsername?: string | null;
   currency: string;
 }
@@ -25,9 +27,20 @@ export function CartDrawer({
   onClear,
   storeName,
   whatsappNumber,
+  extraWhatsappNumbers,
   telegramBotUsername,
   currency,
 }: CartDrawerProps) {
+  const [choosingNumber, setChoosingNumber] = useState(false);
+  useEffect(() => {
+    if (!open) setChoosingNumber(false);
+  }, [open]);
+
+  const whatsappOptions = [
+    { label: "Main number", number: whatsappNumber },
+    ...(extraWhatsappNumbers ?? []).map((n) => ({ label: n.label || "Other number", number: n.number })),
+  ].filter((n) => n.number.replace(/[^0-9]/g, ""));
+
   const totalItems = items.reduce((sum, i) => sum + i.quantity, 0);
 
   const parsePrice = (price: string) => {
@@ -50,11 +63,11 @@ export function CartDrawer({
       .join("\n")
       .concat(`\n\nTotal: ${formatTotal(grandTotal)}`);
 
-  const handleWhatsAppCheckout = () => {
+  const handleWhatsAppCheckout = (targetNumber: string = whatsappNumber) => {
     if (!items.length) return;
     const summary = buildOrderSummary();
     const message = `Hi! I'd like to place an order from ${storeName}:\n\n${summary}\n\nPlease confirm availability and payment details.`;
-    const number = whatsappNumber.replace(/[^0-9]/g, "");
+    const number = targetNumber.replace(/[^0-9]/g, "");
     window.open(`https://wa.me/${number}?text=${encodeURIComponent(message)}`, "_blank");
     onClear();
     onClose();
@@ -163,14 +176,46 @@ export function CartDrawer({
               <span className="text-sm text-muted-foreground">{totalItems} item{totalItems !== 1 ? "s" : ""}</span>
               <span className="text-lg font-bold text-foreground">{formatTotal(grandTotal)}</span>
             </div>
-            <Button
-              onClick={handleWhatsAppCheckout}
-              className="w-full rounded-2xl h-12 bg-[#25D366] hover:bg-[#1ebe5d] text-white"
-              size="lg"
-            >
-              <MessageCircle className="w-5 h-5 mr-2" />
-              Order via WhatsApp
-            </Button>
+            {choosingNumber ? (
+              <div className="space-y-2">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setChoosingNumber(false)}
+                    aria-label="Back"
+                    className="p-1 -ml-1 text-muted-foreground hover:text-foreground"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <p className="text-sm font-medium">Which WhatsApp number?</p>
+                </div>
+                {whatsappOptions.map((opt, i) => (
+                  <Button
+                    key={`${opt.number}-${i}`}
+                    onClick={() => handleWhatsAppCheckout(opt.number)}
+                    className="w-full rounded-2xl h-auto min-h-12 py-2 bg-[#25D366] hover:bg-[#1ebe5d] text-white justify-start"
+                    size="lg"
+                  >
+                    <MessageCircle className="w-5 h-5 mr-2 shrink-0" />
+                    <span className="flex flex-col items-start text-left min-w-0">
+                      <span className="font-semibold truncate max-w-full">{opt.label}</span>
+                      <span className="text-xs opacity-90">{opt.number}</span>
+                    </span>
+                  </Button>
+                ))}
+              </div>
+            ) : (
+              <Button
+                onClick={() =>
+                  whatsappOptions.length > 1 ? setChoosingNumber(true) : handleWhatsAppCheckout()
+                }
+                className="w-full rounded-2xl h-12 bg-[#25D366] hover:bg-[#1ebe5d] text-white"
+                size="lg"
+              >
+                <MessageCircle className="w-5 h-5 mr-2" />
+                Order via WhatsApp
+              </Button>
+            )}
 
             {telegramBotUsername && (
               <Button

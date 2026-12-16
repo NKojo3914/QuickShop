@@ -58,7 +58,7 @@ import { ProductsGrid } from "@/components/dashboard/ProductsGrid";
 import { ProductFormDialog, type VariantRow } from "@/components/dashboard/ProductFormDialog";
 import { OrdersSidebar } from "@/components/dashboard/OrdersSidebar";
 import { LogOrderDialog } from "@/components/dashboard/LogOrderDialog";
-import { StoreSettingsDialog } from "@/components/dashboard/StoreSettingsDialog";
+import { StoreSettingsDialog, type ExtraWhatsappNumber } from "@/components/dashboard/StoreSettingsDialog";
 import { TelegramSettingsDialog } from "@/components/dashboard/TelegramSettingsDialog";
 import { CurrencyDialog } from "@/components/dashboard/CurrencyDialog";
 import { QrCodeDialog } from "@/components/dashboard/QrCodeDialog";
@@ -186,6 +186,8 @@ export default function Dashboard() {
   const [currency, setCurrency] = useState("GHS");
   const [logoUrl, setLogoUrl] = useState<string>("");
   const [accentColor, setAccentColor] = useState<string>("");
+  const [extraWhatsappNumbers, setExtraWhatsappNumbers] = useState<ExtraWhatsappNumber[]>([]);
+  const [extraWhatsappError, setExtraWhatsappError] = useState<string | null>(null);
   const [isLogoUploading, setIsLogoUploading] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const logoInputRef = useRef<HTMLInputElement>(null);
@@ -212,6 +214,8 @@ export default function Dashboard() {
       setCurrency(store.currency || "GHS");
       setLogoUrl(store.logoUrl || "");
       setAccentColor(store.accentColor || "");
+      setExtraWhatsappNumbers(store.extraWhatsappNumbers ?? []);
+      setExtraWhatsappError(null);
       storeSettingsForm.reset({
         name: store.name,
         whatsappNumber: store.whatsappNumber,
@@ -380,12 +384,25 @@ export default function Dashboard() {
 
   const handleSaveStoreSettings = async (data: StoreSettingsFormValues) => {
     if (!store?.slug) return;
+    // Drop fully blank rows, then validate the rest.
+    const extras = extraWhatsappNumbers
+      .map((n) => ({ label: n.label.trim(), number: n.number.replace(/[\s-]/g, "") }))
+      .filter((n) => n.label || n.number);
+    const badExtra = extras.find((n) => !/^\+?[1-9]\d{6,14}$/.test(n.number));
+    if (badExtra) {
+      setExtraWhatsappError(
+        `"${badExtra.number || badExtra.label}" isn't a valid phone number. Use the format +233XXXXXXXXX.`,
+      );
+      return;
+    }
+    setExtraWhatsappError(null);
     try {
       await updateStoreMutation.mutateAsync({
         slug: store.slug,
         data: {
           name: data.name,
           whatsappNumber: data.whatsappNumber,
+          extraWhatsappNumbers: extras,
           description: data.description,
           logoUrl: logoUrl || undefined,
           accentColor: accentColor || undefined,
@@ -743,6 +760,9 @@ export default function Dashboard() {
         storeCurrency={store?.currency}
         accentColor={accentColor}
         setAccentColor={setAccentColor}
+        extraWhatsappNumbers={extraWhatsappNumbers}
+        setExtraWhatsappNumbers={(n) => { setExtraWhatsappNumbers(n); setExtraWhatsappError(null); }}
+        extraWhatsappError={extraWhatsappError}
       />
       <TelegramSettingsDialog
         open={isTelegramSettingsOpen}

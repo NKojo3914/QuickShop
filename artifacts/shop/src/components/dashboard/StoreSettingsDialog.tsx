@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { SlidersHorizontal, ShoppingBag, Loader2, Image as ImageIcon, Phone, Truck, Palette } from "lucide-react";
+import { SlidersHorizontal, ShoppingBag, Loader2, Image as ImageIcon, Phone, Truck, Palette, Plus, X } from "lucide-react";
 import type { UseFormReturn } from "react-hook-form";
 import {
   Dialog,
@@ -21,6 +21,13 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { resolveImageUrl } from "@/lib/utils";
+
+export interface ExtraWhatsappNumber {
+  label: string;
+  number: string;
+}
+
+export const MAX_EXTRA_WHATSAPP_NUMBERS = 5;
 
 interface StoreSettingsFormValues {
   name: string;
@@ -57,6 +64,9 @@ export interface StoreSettingsDialogProps {
   storeCurrency?: string | null;
   accentColor: string;
   setAccentColor: (c: string) => void;
+  extraWhatsappNumbers: ExtraWhatsappNumber[];
+  setExtraWhatsappNumbers: (numbers: ExtraWhatsappNumber[]) => void;
+  extraWhatsappError?: string | null;
 }
 
 export function StoreSettingsDialog({
@@ -73,7 +83,14 @@ export function StoreSettingsDialog({
   storeCurrency,
   accentColor,
   setAccentColor,
+  extraWhatsappNumbers,
+  setExtraWhatsappNumbers,
+  extraWhatsappError,
 }: StoreSettingsDialogProps) {
+  const updateExtra = (index: number, patch: Partial<ExtraWhatsappNumber>) =>
+    setExtraWhatsappNumbers(
+      extraWhatsappNumbers.map((n, i) => (i === index ? { ...n, ...patch } : n)),
+    );
   const colorInputRef = useRef<HTMLInputElement>(null);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -152,6 +169,58 @@ export function StoreSettingsDialog({
                 </FormItem>
               )}
             />
+            {/* Extra WhatsApp numbers */}
+            <div className="space-y-2">
+              <label className="text-sm font-medium">
+                More WhatsApp Numbers <span className="text-muted-foreground font-normal">(optional)</span>
+              </label>
+              {extraWhatsappNumbers.map((entry, i) => (
+                <div key={i} className="flex items-center gap-2">
+                  <Input
+                    aria-label={`Label for extra number ${i + 1}`}
+                    placeholder="Label, e.g. Kumasi branch"
+                    maxLength={40}
+                    className="w-2/5"
+                    value={entry.label}
+                    onChange={(e) => updateExtra(i, { label: e.target.value })}
+                  />
+                  <Input
+                    aria-label={`Extra WhatsApp number ${i + 1}`}
+                    placeholder="+233XXXXXXXXX"
+                    inputMode="tel"
+                    className="flex-1"
+                    value={entry.number}
+                    onChange={(e) => updateExtra(i, { number: e.target.value })}
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label={`Remove extra number ${i + 1}`}
+                    onClick={() => setExtraWhatsappNumbers(extraWhatsappNumbers.filter((_, j) => j !== i))}
+                  >
+                    <X className="w-4 h-4" />
+                  </Button>
+                </div>
+              ))}
+              {extraWhatsappNumbers.length < MAX_EXTRA_WHATSAPP_NUMBERS && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setExtraWhatsappNumbers([...extraWhatsappNumbers, { label: "", number: "" }])}
+                >
+                  <Plus className="w-4 h-4 mr-1" /> Add number
+                </Button>
+              )}
+              {extraWhatsappError ? (
+                <p className="text-sm font-medium text-destructive">{extraWhatsappError}</p>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  Customers can choose which number to order through. Your main number above stays the default.
+                </p>
+              )}
+            </div>
             <FormField
               control={form.control}
               name="deliveryFee"

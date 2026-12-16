@@ -29,6 +29,10 @@ export interface Store {
   /** @nullable */
   sellerTelegramChatId?: string | null;
   currency: string;
+  /** @nullable */
+  accentColor?: string | null;
+  /** @nullable */
+  extraWhatsappNumbers?: ExtraWhatsappNumber[] | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -52,6 +56,13 @@ export interface UpdateStoreBody {
   sellerTelegramChatId?: string;
   currency?: string;
   deliveryFee?: string;
+  accentColor?: string;
+  extraWhatsappNumbers?: ExtraWhatsappNumber[];
+}
+
+export interface ExtraWhatsappNumber {
+  label: string;
+  number: string;
 }
 
 export interface ProductImage {

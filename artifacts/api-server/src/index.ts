@@ -20,6 +20,16 @@ const { startTelegramPolling } = await import("./lib/telegramPolling");
 const { pool, db, storesTable } = await import("@workspace/db");
 const { isNotNull } = await import("drizzle-orm");
 
+// Add columns introduced after the initial schema. Must run before any store
+// query, because Drizzle selects every column it knows about.
+try {
+  await pool.query(
+    `ALTER TABLE stores ADD COLUMN IF NOT EXISTS extra_whatsapp_numbers jsonb NOT NULL DEFAULT '[]'::jsonb`,
+  );
+} catch (err) {
+  logger.error({ err }, "Could not ensure stores.extra_whatsapp_numbers column");
+}
+
 // Ensure Telegram dedup tables exist before accepting traffic.
 try {
   await pool.query(`
