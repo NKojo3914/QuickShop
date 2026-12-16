@@ -12,7 +12,6 @@ import {
   verifyWebhookSignature,
   generatePaymentReference,
   generateDeliveryCode,
-  parseTotalFromSummary,
   calcPlatformFee,
   calcTotalCharged,
   calcVendorPayout,
@@ -182,14 +181,15 @@ router.post("/payments/init", async (req, res): Promise<void> => {
 
   const currency = store.currency || "GHS";
 
-  // Product amount
-  let productAmount = order.amount ? parseFloat(order.amount as unknown as string) : NaN;
-  if (!Number.isFinite(productAmount) || productAmount <= 0) {
-    const parsed = parseTotalFromSummary(order.summary, currency);
-    if (parsed && parsed > 0) productAmount = parsed;
+  if (order.refundedAt || order.paymentStatus === "refunded" || order.status === "cancelled") {
+    res.status(409).json({ error: "Order is no longer payable" }); return;
   }
+
+  // Only the amount the server priced when the order was placed. Never parse
+  // money out of the free-text summary.
+  const productAmount = order.amount ? parseFloat(order.amount as unknown as string) : NaN;
   if (!Number.isFinite(productAmount) || productAmount <= 0) {
-    res.status(400).json({ error: "Could not determine order amount from summary." });
+    res.status(400).json({ error: "This order has no confirmed amount." });
     return;
   }
 

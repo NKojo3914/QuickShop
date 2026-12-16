@@ -1,11 +1,11 @@
-import { eq, desc, and, gt } from "drizzle-orm";
+import { eq, desc, and, gt, sql } from "drizzle-orm";
 import { db, storesTable, productsTable, conversations, messages, ordersTable, promoCodesTable } from "@workspace/db";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { registerCodesMatch } from "./telegramSecurity";
+import { priceOrder, promoCodeFromSummary, applyPromo, neutralizeReserved, safeDisplayName } from "./orderPricing";
 import {
   initTransaction,
   generatePaymentReference,
-  parseTotalFromSummary,
   calcTotalCharged,
   generateDeliveryCode,
 } from "./paystack";
@@ -332,8 +332,9 @@ STRICT RULES:
 - Output format (exact):
   CONFIRM_ORDER: <items, quantities, agreed prices, and total>
   <warm message on the next line>
+  List every item as "<qty>x <product name exactly as listed> @ ${currency} <agreed unit price>", separated by commas.
   Example:
-  CONFIRM_ORDER: 1x Tom Ford Jacket @ GHS 1450. Total: GHS 1450
+  CONFIRM_ORDER: 1x Tom Ford Jacket @ GHS 1450, 2x Baseball Cap @ GHS 80. Total: GHS 1610
   Thanks, Kojo! Your Tom Ford Jacket is on its way. Have a great day! 🎉
 
 BEHAVIOUR:
@@ -364,7 +365,7 @@ export async function processTelegramUpdate(
   const from = message.from as { first_name?: string; last_name?: string } | undefined;
   const firstName = from?.first_name || "";
   const lastName = from?.last_name || "";
-  const customerName = [firstName, lastName].filter(Boolean).join(" ") || "Customer";
+  const customerName = safeDisplayName([firstName, lastName].filter(Boolean).join(" "));
 
   const [store] = await db.select().from(storesTable).where(eq(storesTable.id, storeId));
   if (!store || !store.telegramBotToken) return;
@@ -469,6 +470,9 @@ export async function processTelegramUpdate(
 
   const products = await db.select().from(productsTable).where(eq(productsTable.storeId, storeId));
   const systemPrompt = buildSystemPrompt(store, products, customerName);
+  const storeCurrency = store.currency || "GHS";
+  const rejectionText = (reason: string) =>
+    `Sorry, I can't confirm that order yet: ${reason} Tell me what you'd like to change and we'll sort it out. 🙏`;
   const conversationId = await getOrCreateConversation(storeId, chatId);
   const history = await getConversationHistory(conversationId);
 
@@ -577,16 +581,13 @@ export async function processTelegramUpdate(
         return;
       }
 
-      // Apply discount to the order total
-      const currency = store.currency || "GHS";
-      const originalAmount = parseTotalFromSummary(originalSummary, currency);
+      // Apply discount to the server-computed total (never to text from the chat)
+      const currency = storeCurrency;
+      const priced = priceOrder(originalSummary, products, currency);
+      const originalAmount = priced.ok ? priced.total : null;
       if (originalAmount && originalAmount > 0) {
         const promoValue = parseFloat(promo.value);
-        let discount = promo.type === "percent"
-          ? (originalAmount * promoValue) / 100
-          : promoValue;
-        discount = Math.min(discount, originalAmount);
-        const newTotal = Math.max(0, originalAmount - discount);
+        const { discount, newTotal } = applyPromo(originalAmount, promo);
 
         const discountLabel = promo.type === "percent"
           ? `${promoValue}% off with *${promo.code}*`
@@ -603,7 +604,7 @@ export async function processTelegramUpdate(
 
       // Increment usage count
       await db.update(promoCodesTable)
-        .set({ usedCount: promo.usedCount + 1 })
+        .set({ usedCount: sql`${promoCodesTable.usedCount} + 1` })
         .where(eq(promoCodesTable.id, promo.id));
     }
 
@@ -657,9 +658,29 @@ export async function processTelegramUpdate(
 
     const customerPhone = userText.replace(/\s+/g, "").slice(0, 30);
 
+    const priced = priceOrder(pendingSummary, products, storeCurrency);
+    if (!priced.ok) {
+      // Stock or prices changed since confirmation, or the summary was not one we priced.
+      const msg = rejectionText(priced.reason);
+      await db.insert(messages).values([
+        { conversationId, role: "user", content: userText },
+        { conversationId, role: "assistant", content: msg },
+      ]);
+      await sendTelegramMessage(store.telegramBotToken, chatId, msg);
+      return;
+    }
+
     try {
-      const currency = store.currency || "GHS";
-      const parsedAmount = parseTotalFromSummary(pendingSummary, currency);
+      const currency = storeCurrency;
+      let parsedAmount: number = priced.total;
+      const promoCode = promoCodeFromSummary(pendingSummary);
+      if (promoCode) {
+        const [promo] = await db
+          .select()
+          .from(promoCodesTable)
+          .where(and(eq(promoCodesTable.storeId, storeId), eq(promoCodesTable.code, promoCode)));
+        if (promo) parsedAmount = applyPromo(priced.total, promo).newTotal;
+      }
 
       const [newOrder] = await db.insert(ordersTable).values({
         storeId,
@@ -784,7 +805,17 @@ export async function processTelegramUpdate(
       if (cartMsg) confirmedOrderSummary = cleanSummary(cartMsg.content);
     }
 
-    if (!confirmedOrderSummary) confirmedOrderSummary = `Order from ${store.name}`;
+    const pricedConfirm = priceOrder(confirmedOrderSummary, products, storeCurrency);
+    if (!pricedConfirm.ok) {
+      const msg = rejectionText(pricedConfirm.reason);
+      await db.insert(messages).values([
+        { conversationId, role: "user", content: userText },
+        { conversationId, role: "assistant", content: msg },
+      ]);
+      await sendTelegramMessage(store.telegramBotToken, chatId, msg);
+      return;
+    }
+    confirmedOrderSummary = pricedConfirm.summary;
 
     // Ask for promo code before asking for phone — sellers can skip with "skip"
     const promoAsk = `Great! 🎉 Do you have a promo code? Type it now, or reply *skip* to continue.`;
@@ -816,9 +847,18 @@ export async function processTelegramUpdate(
         `Web search result: ${searchResult}\n\nRespond to the customer based on this.`,
       );
     } else if (responseText.includes("CONFIRM_ORDER:") && !orderAlreadyPlaced) {
-      confirmedOrderSummary = responseText.split("CONFIRM_ORDER:")[1]?.trim().split("\n")[0] || "";
-      // Ask for promo code first, then phone.
-      assistantResponse = `Great! 🎉 Do you have a promo code? Type it now, or reply *skip* to continue.`;
+      const priced = priceOrder(
+        responseText.split("CONFIRM_ORDER:")[1]?.trim().split("\n")[0] || "",
+        products,
+        storeCurrency,
+      );
+      if (priced.ok) {
+        confirmedOrderSummary = priced.summary;
+        // Ask for promo code first, then phone.
+        assistantResponse = `Great! 🎉 Do you have a promo code? Type it now, or reply *skip* to continue.`;
+      } else {
+        assistantResponse = rejectionText(priced.reason);
+      }
     } else {
       assistantResponse = responseText;
       // Safety net: AI confirmed the order in natural language but forgot CONFIRM_ORDER:
@@ -830,8 +870,17 @@ export async function processTelegramUpdate(
         const totalMsg = [...history].reverse().find(
           (m) => m.role === "assistant" && m.content.includes("Total")
         );
-        confirmedOrderSummary = totalMsg ? (cleanSummary(totalMsg.content) || totalMsg.content.slice(0, 300)) : `Order from ${store.name}`;
-        assistantResponse = `Great! 🎉 Do you have a promo code? Type it now, or reply *skip* to continue.`;
+        const priced = priceOrder(
+          totalMsg ? (cleanSummary(totalMsg.content) || totalMsg.content.slice(0, 300)) : "",
+          products,
+          storeCurrency,
+        );
+        if (priced.ok) {
+          confirmedOrderSummary = priced.summary;
+          assistantResponse = `Great! 🎉 Do you have a promo code? Type it now, or reply *skip* to continue.`;
+        } else {
+          assistantResponse = rejectionText(priced.reason);
+        }
       }
     }
   } catch (err) {
@@ -857,6 +906,9 @@ export async function processTelegramUpdate(
     );
     return;
   }
+
+  // An AI reply must not be able to impersonate a server marker in history.
+  assistantResponse = neutralizeReserved(assistantResponse);
 
   // Persist conversation history.
   // When AI outputs CONFIRM_ORDER: store three rows — the CONFIRM_ORDER line
